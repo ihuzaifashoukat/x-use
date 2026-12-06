@@ -391,24 +391,59 @@ _TESTID_NATIVE_ROW = re.compile(
     r"^(dm-(?:conversation-item|message-request-item)-)[0-9]{1,30}:[0-9]{1,30}\Z"
 )
 _SAFE_TESTID = re.compile(r"[A-Za-z0-9_.:<>-]{1,80}\Z")
+_SAFE_CHECK = re.compile(r"[A-Za-z0-9_]{1,80}\Z")
+_SAFE_DIGITS = re.compile(r"[0-9]{1,30}\Z")
+_SAFE_HANDLE_VALUE = re.compile(r"[A-Za-z0-9_]{1,15}\Z")
+_SAFE_POPUP_ID = re.compile(r"[A-Za-z0-9_:-]{1,80}\Z")
+_SAFE_ROUTE_PATH = re.compile(r"/[A-Za-z0-9_./-]{0,160}\Z")
+_DETAIL_FOLDERS = frozenset({"inbox", "requests", "other", "none"})
+_DETAIL_SEARCH_FOLDERS = frozenset({"inbox", "requests", "other"})
+_DETAIL_ARIA = frozenset({"true", "false", "mixed", "none"})
+_DETAIL_LABELS = frozenset({"All", "Unread", "Direct", "Groups", "Requests", "empty", "other"})
+_DETAIL_OPERATIONS = frozenset({"accept_request", "mute", "unmute", "delete"})
+_DETAIL_CONTROLS = frozenset({
+    "bookmark", "removeBookmark", "unlike", "like", "unretweet", "retweet",
+    "unretweetConfirm", "all", "unread", "requests", "other",
+    "Conversation info", "All", "Unread",
+})
 
 
 def _safe_url(url: Any) -> str:
+    """Reduce a URL/route to an x.com path (or host+path) without query, fragment, or userinfo."""
     if not isinstance(url, str) or not url:
         return ""
     clean = re.sub(r"[\x00-\x1f\x7f]+", "", url).strip()
+    if clean.startswith("/"):
+        path = urlsplit(clean).path
+        return path[:160] if _SAFE_ROUTE_PATH.fullmatch(path) else ""
     if "://" not in clean:
-        return clean[:200]
+        return ""
     parsed = urlsplit(clean)
-    host = parsed.hostname or ""
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return ""
+    path = parsed.path or ""
+    if path and not _SAFE_ROUTE_PATH.fullmatch(path):
+        return ""
+    host = parsed.hostname.lower()
+    if host in _HOSTS:
+        return f"https://x.com{path}"[:200]
+    if not re.fullmatch(r"[a-z0-9.-]{1,120}", host):
+        return ""
     if parsed.port is not None:
         host = f"{host}:{parsed.port}"
-    rendered = f"{parsed.scheme}://{host}{parsed.path}"
-    if parsed.query:
-        rendered += "?[query]"
-    if parsed.fragment:
-        rendered += "#[fragment]"
-    return rendered[:200]
+    return f"{parsed.scheme}://{host}{path}"[:200]
+
+
+def _route_matches_folder(target: str, folder: str) -> bool:
+    """Verify a conversation URL belongs to the expected native folder."""
+    path = urlsplit(target).path.rstrip("/")
+    if folder == "other":
+        return path.startswith("/i/chat/requests/other/")
+    if folder == "requests":
+        return path.startswith("/i/chat/requests/") and not path.startswith("/i/chat/requests/other/")
+    if folder == "inbox":
+        return path.startswith("/i/chat/") and not path.startswith("/i/chat/requests/")
+    return False
 
 
 def _normalize_testid(value: Any) -> str | None:
@@ -427,21 +462,195 @@ def _normalize_testid(value: Any) -> str | None:
     return value if _SAFE_TESTID.fullmatch(value) else None
 
 
+def _fmt_route(value: Any) -> str | None:
+    rendered = _safe_url(value)
+    return rendered or None
+
+
+def _fmt_routes(value: Any) -> str | None:
+    if not isinstance(value, (list, tuple, set)):
+        return None
+    safe = [rendered for item in value if (rendered := _safe_url(item))]
+    return ",".join(safe)[:160] if safe else None
+
+
+def _fmt_expected(value: Any) -> str | None:
+    if not isinstance(value, str) or not value:
+        return None
+    route = _safe_url(value)
+    if route:
+        return route
+    if value in _DETAIL_CONTROLS or _SAFE_DIGITS.fullmatch(value) or _NUMERIC_CONVERSATION.fullmatch(value):
+        return value
+    return None
+
+
+def _fmt_conv_id(value: Any) -> str | None:
+    if isinstance(value, str) and _NUMERIC_CONVERSATION.fullmatch(value):
+        return value
+    return None
+
+
+def _fmt_observed_ids(value: Any) -> str | None:
+    if value == "none":
+        return "none"
+    if isinstance(value, (list, tuple)) and value and all(
+        isinstance(item, tuple) and len(item) == 2 for item in value
+    ):
+        groups = []
+        for folder, ids in value:
+            if folder not in _DETAIL_SEARCH_FOLDERS:
+                continue
+            safe_ids = [cid for cid in (ids or ()) if isinstance(cid, str) and _NUMERIC_CONVERSATION.fullmatch(cid)][:3]
+            groups.append(f"{folder}:{','.join(safe_ids) if safe_ids else 'none'}")
+        return "|".join(groups)[:200] if groups else None
+    if isinstance(value, (list, tuple, set)):
+        safe_ids = [cid for cid in value if isinstance(cid, str) and _NUMERIC_CONVERSATION.fullmatch(cid)][:5]
+        return ",".join(safe_ids) if safe_ids else "none"
+    return None
+
+
+def _fmt_folder(value: Any) -> str | None:
+    return value if isinstance(value, str) and value in _DETAIL_FOLDERS else None
+
+
+def _fmt_folders(value: Any) -> str | None:
+    if not isinstance(value, (list, tuple)):
+        return None
+    safe = [folder for folder in value if isinstance(folder, str) and folder in _DETAIL_SEARCH_FOLDERS][:4]
+    return ",".join(safe) if safe else None
+
+
+def _fmt_handle(value: Any) -> str | None:
+    if value == "none":
+        return "none"
+    if not isinstance(value, str):
+        return None
+    clean = value.lstrip("@").lower()
+    return clean if _SAFE_HANDLE_VALUE.fullmatch(clean) else None
+
+
+def _fmt_handles(value: Any) -> str | None:
+    if value == "none":
+        return "none"
+    if not isinstance(value, (list, tuple, set)):
+        return None
+    safe = [handle for item in value if (handle := _fmt_handle(item)) and handle != "none"][:5]
+    return ",".join(safe) if safe else "none"
+
+
+def _fmt_int(value: Any) -> str | None:
+    return str(value) if type(value) is int and 0 <= value <= 100_000 else None
+
+
+def _fmt_bool(value: Any) -> str | None:
+    return str(value) if type(value) is bool else None
+
+
+def _fmt_testids(value: Any) -> str | None:
+    if not isinstance(value, (list, tuple)):
+        return None
+    safe = [norm for item in value if (norm := _normalize_testid(item))][:12]
+    return ",".join(safe)[:240] if safe else None
+
+
+def _fmt_enum(allowed: frozenset[str]):
+    return lambda value: value if isinstance(value, str) and value in allowed else None
+
+
+def _fmt_popup_id(value: Any) -> str | None:
+    if value == "none":
+        return "none"
+    return value if isinstance(value, str) and _SAFE_POPUP_ID.fullmatch(value) else None
+
+
+_DETAIL_ALLOWLIST: dict[str, Any] = {
+    "expected": _fmt_expected,
+    "previous_url": _fmt_route,
+    "href": _fmt_route,
+    "allowed": _fmt_routes,
+    "expected_id": _fmt_conv_id,
+    "actual_id": _fmt_conv_id,
+    "previous_id": _fmt_conv_id,
+    "observed_ids": _fmt_observed_ids,
+    "request_folder": _fmt_folder,
+    "expected_folder": _fmt_folder,
+    "searched_folders": _fmt_folders,
+    "expected_handle": _fmt_handle,
+    "participants": _fmt_handles,
+    "profiles": _fmt_handles,
+    "old_profiles": _fmt_handles,
+    "count": _fmt_int,
+    "visible_count": _fmt_int,
+    "total_count": _fmt_int,
+    "trigger_count": _fmt_int,
+    "selected_count": _fmt_int,
+    "dialog_count": _fmt_int,
+    "root_count": _fmt_int,
+    "raw_rows": _fmt_int,
+    "dom_count": _fmt_int,
+    "header_count": _fmt_int,
+    "rows": _fmt_int,
+    "stale_rows": _fmt_int,
+    "blank_rows": _fmt_int,
+    "visible_links": _fmt_int,
+    "link_count": _fmt_int,
+    "match_count": _fmt_int,
+    "prompts": _fmt_int,
+    "composers": _fmt_int,
+    "before_count": _fmt_int,
+    "field_count": _fmt_int,
+    "unique_labels": _fmt_int,
+    "input_count": _fmt_int,
+    "scope_count": _fmt_int,
+    "present": _fmt_int,
+    "timed_out": _fmt_bool,
+    "main_route": _fmt_bool,
+    "url_matched": _fmt_bool,
+    "snapshot": _fmt_bool,
+    "header_ready": _fmt_bool,
+    "header_changed": _fmt_bool,
+    "content_ready": _fmt_bool,
+    "changed": _fmt_bool,
+    "empty": _fmt_bool,
+    "request_prompt": _fmt_bool,
+    "pin_len_ok": _fmt_bool,
+    "standard_visible": _fmt_bool,
+    "on_recovery": _fmt_bool,
+    "allow_info": _fmt_bool,
+    "route_ok": _fmt_bool,
+    "scope_visible": _fmt_bool,
+    "visible": _fmt_bool,
+    "switched_from_unread": _fmt_bool,
+    "aria_checked": _fmt_enum(_DETAIL_ARIA),
+    "aria_selected": _fmt_enum(_DETAIL_ARIA),
+    "aria_expanded": _fmt_enum(_DETAIL_ARIA),
+    "expected_label": _fmt_enum(_DETAIL_LABELS),
+    "observed_label": _fmt_enum(_DETAIL_LABELS),
+    "operation": _fmt_enum(_DETAIL_OPERATIONS),
+    "inverse": _fmt_enum(_DETAIL_CONTROLS),
+    "popup_id": _fmt_popup_id,
+    "testids": _fmt_testids,
+}
+
+
 def _format_detail(check: str, *, url: Any = None, **fields: Any) -> str:
-    parts = [f"check={check}"]
+    """Format strictly allowlisted diagnostic fields; drop unknown keys and invalid values."""
+    safe_check = check if isinstance(check, str) and _SAFE_CHECK.fullmatch(check) else "unknown"
+    parts = [f"check={safe_check}"]
     if url is not None:
-        parts.append(f"url={_safe_url(url)}")
+        safe_route = _safe_url(url)
+        if safe_route:
+            parts.append(f"url={safe_route}")
     for key, value in fields.items():
         if value is None:
             continue
-        if isinstance(value, (list, tuple, set)):
-            rendered = ",".join(str(item) for item in value) if value else "none"
-        else:
-            rendered = str(value)
-        rendered = re.sub(r"[\x00-\x1f\x7f]+", " ", rendered).strip()
-        limit = 240 if key == "testids" else 160
-        if len(rendered) > limit:
-            rendered = rendered[: limit - 3] + "..."
+        sanitizer = _DETAIL_ALLOWLIST.get(key)
+        if sanitizer is None:
+            continue
+        rendered = sanitizer(value)
+        if rendered is None:
+            continue
         parts.append(f"{key}={rendered}")
     return "; ".join(parts)[:600]
 
@@ -571,12 +780,13 @@ class MessagingMixin:
         check: str = "expect_one",
         root: Any = None,
         expected: Any = None,
+        expected_handle: Any = None,
     ) -> Any:
         visible = await self._visible(locator)
         if len(visible) != 1:
             if reason in ("unsupported_dom", "conversation_mismatch"):
                 raise await self._dom_error(
-                    reason, check, root=root, expected=expected,
+                    reason, check, root=root, expected=expected, expected_handle=expected_handle,
                     visible_count=len(visible), total_count=await locator.count(),
                 )
             raise BrowserActionError(reason)
@@ -590,6 +800,7 @@ class MessagingMixin:
         check: str = "wait_one",
         root: Any = None,
         expected: Any = None,
+        expected_handle: Any = None,
     ) -> Any:
         deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
         while True:
@@ -600,7 +811,7 @@ class MessagingMixin:
             if len(visible) > 1 or asyncio.get_running_loop().time() >= deadline:
                 if reason in ("unsupported_dom", "conversation_mismatch"):
                     raise await self._dom_error(
-                        reason, check, root=root, expected=expected,
+                        reason, check, root=root, expected=expected, expected_handle=expected_handle,
                         visible_count=len(visible), total_count=await locator.count(),
                         timed_out=len(visible) == 0,
                     )
@@ -814,9 +1025,10 @@ class MessagingMixin:
             observed_label = (await trigger.inner_text()).strip()
             main_route = self._native_main_inbox_route()
             if not main_route or observed_label != expected_label:
+                safe_label = observed_label if observed_label in _DETAIL_LABELS else ("empty" if not observed_label else "other")
                 raise await self._dom_error(
                     "conversation_mismatch", "verify_inbox_native_filter_mismatch", expected=_safe_url(route),
-                    main_route=main_route, expected_label=expected_label, observed_label=observed_label[:40] or "empty",
+                    main_route=main_route, expected_label=expected_label, observed_label=safe_label,
                 )
         if self.page.url != route:
             raise await self._dom_error("conversation_mismatch", "verify_inbox_route_changed_after", expected=_safe_url(route), expected_folder=folder)
@@ -1068,7 +1280,7 @@ class MessagingMixin:
                 raise await self._dom_error("conversation_mismatch", "conversation_transition_timeout", expected=url, **last)
             await asyncio.sleep(0.1)
 
-    async def _matching_conversation_links(
+    async def _scan_folder_links(
         self,
         scope: Any,
         *,
@@ -1081,20 +1293,14 @@ class MessagingMixin:
         observed_ids: list[str] = []
         observed_seen: set[str] = set()
         visible_links = await self._visible(scope.locator(_CONVERSATION_LINKS))
-        expected_prefix = (
-            f"https://x.com{_FOLDER_PATHS[folder]}/" if folder in ("requests", "other") else None
-        )
         for link in visible_links:
             href = await link.get_attribute("href")
             try:
                 target, target_id = conversation_url(urljoin("https://x.com", href or ""))
             except ValueError:
                 continue
-            if expected_prefix is not None:
-                if not target.startswith(expected_prefix):
-                    continue
-                if folder == "requests" and target.startswith("https://x.com/i/chat/requests/other/"):
-                    continue
+            if folder is not None and not _route_matches_folder(target, folder):
+                continue
             if target_id not in observed_seen and len(observed_ids) < 5:
                 observed_seen.add(target_id)
                 observed_ids.append(target_id)
@@ -1110,6 +1316,9 @@ class MessagingMixin:
                 scrollers = await self._visible(roots[0].locator(_REQUEST_SCROLLER))
                 if len(scrollers) == 1:
                     return scrollers[0], folder
+            return self.page, None
+        if self._native_main_inbox_route():
+            return self.page, "inbox"
         return self.page, None
 
     async def _can_enter_native_folder(self, folder: str) -> bool:
@@ -1132,18 +1341,26 @@ class MessagingMixin:
         return bool(await self._visible(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]')))
 
     async def _find_numeric_conversation_in_other_folders(
-        self, url: str, conversation_id: str,
-    ) -> tuple[list[tuple[str, Any]], int, list[str], list[str]]:
-        """Search remaining native folders without reloading /i/chat."""
+        self,
+        url: str,
+        conversation_id: str,
+        initial_observed: list[str],
+    ) -> tuple[str | None, list[tuple[str, Any]], list[tuple[str, list[str]]], bool]:
+        """Search remaining native folders without reloading /i/chat.
+
+        When the main inbox is filtered to Unread, explicitly switch via the
+        verified native dropdown to All before scanning request folders so read
+        main-inbox threads are not missed; the switch is recorded in
+        ``switched_from_unread`` for diagnostics.
+        """
         current_folder = self._request_folder() or "inbox"
-        searched = [current_folder]
-        last_visible_count = 0
-        last_observed: list[str] = []
+        per_folder: list[tuple[str, list[str]]] = [(current_folder, list(initial_observed))]
+        switched_from_unread = False
         candidates: list[str] = []
         if current_folder == "inbox":
             triggers = await self._visible(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]'))
             if not triggers:
-                return [], 0, [], searched
+                return None, [], per_folder, False
             if len(triggers) == 1 and (await triggers[0].inner_text()).strip() == "Unread":
                 candidates.append("inbox")
             candidates.extend(["requests", "other"])
@@ -1155,22 +1372,25 @@ class MessagingMixin:
         for folder in candidates:
             if not await self._can_enter_native_folder(folder):
                 continue
+            switching_unread = folder == "inbox" and current_folder == "inbox"
             scope, _, native_filter, route = await self._prepare_inbox_view(folder, "all")
             await self._verify_inbox_view(route, folder, native_filter)
-            if folder not in searched:
-                searched.append(folder)
-            matching, visible_count, observed_ids = await self._matching_conversation_links(
+            if switching_unread:
+                switched_from_unread = True
+            matching, _, observed_ids = await self._scan_folder_links(
                 scope,
                 url=url,
                 conversation_id=conversation_id,
                 numeric_id=True,
-                folder=folder if folder != "inbox" else None,
+                folder=folder,
             )
-            last_visible_count = visible_count
-            last_observed = observed_ids
+            if switching_unread:
+                per_folder[0] = ("inbox", list(observed_ids))
+            else:
+                per_folder.append((folder, list(observed_ids)))
             if matching:
-                return matching, visible_count, observed_ids, searched
-        return [], last_visible_count, last_observed, searched
+                return folder, matching, per_folder, switched_from_unread
+        return None, [], per_folder, switched_from_unread
 
     async def _open_conversation(self, value: str) -> tuple[Any, str, str]:
         url, conversation_id = conversation_url(value)
@@ -1185,7 +1405,7 @@ class MessagingMixin:
                 if current_id == conversation_id and await self._visible(self.page.locator(_CONVERSATION)):
                     selected_url = current_url
         link_scope, link_folder = await self._current_folder_link_scope()
-        matching_links, visible_link_count, observed_ids = await self._matching_conversation_links(
+        matching_links, visible_link_count, observed_ids = await self._scan_folder_links(
             link_scope,
             url=url,
             conversation_id=conversation_id,
@@ -1196,28 +1416,49 @@ class MessagingMixin:
             # Numeric pairs appear in both UIs. Bind an ID returned by the
             # inbox to its observed native route rather than translating it
             # back to /messages and replacing the unlocked SPA document.
-            native = [item for item in matching_links if urlsplit(item[0]).path.startswith("/i/chat/")]
             if selected_url is not None:
                 url = selected_url
-            elif native:
-                url = native[0][0]
-            elif not matching_links:
+            elif matching_links:
+                if link_folder is not None:
+                    matching_links = [item for item in matching_links if _route_matches_folder(item[0], link_folder)]
+                if len(matching_links) != 1:
+                    raise await self._dom_error(
+                        "conversation_mismatch", "open_conversation_ambiguous_numeric_row",
+                        expected=url, expected_id=conversation_id,
+                        expected_folder=link_folder,
+                        match_count=len(matching_links),
+                        observed_ids=[(link_folder, observed_ids)] if link_folder else observed_ids,
+                    )
+                url = matching_links[0][0]
+            else:
                 path = urlsplit(self.page.url).path
                 if path == "/i/chat" or path.startswith("/i/chat/"):
-                    found, other_count, other_observed, searched = await self._find_numeric_conversation_in_other_folders(
-                        url, conversation_id
+                    matched_folder, found, per_folder, switched_from_unread = (
+                        await self._find_numeric_conversation_in_other_folders(url, conversation_id, observed_ids)
                     )
-                    native = [item for item in found if urlsplit(item[0]).path.startswith("/i/chat/")]
-                    if native:
-                        matching_links = found
-                        url = native[0][0]
+                    searched = [name for name, _ in per_folder]
+                    if matched_folder is not None:
+                        bound = [item for item in found if _route_matches_folder(item[0], matched_folder)]
+                        if len(bound) != 1:
+                            raise await self._dom_error(
+                                "conversation_mismatch", "open_conversation_ambiguous_numeric_row",
+                                expected=url, expected_id=conversation_id,
+                                expected_folder=matched_folder,
+                                match_count=len(bound),
+                                searched_folders=searched,
+                                observed_ids=per_folder,
+                                switched_from_unread=True if switched_from_unread else None,
+                            )
+                        matching_links = bound
+                        url = bound[0][0]
                     else:
                         raise await self._dom_error(
                             "conversation_mismatch", "open_conversation_numeric_row_not_found",
                             expected=url, expected_id=conversation_id,
                             searched_folders=searched,
-                            visible_links=other_count if len(searched) > 1 else visible_link_count,
-                            observed_ids=(other_observed if len(searched) > 1 else observed_ids) or "none",
+                            visible_links=visible_link_count if len(searched) == 1 else None,
+                            observed_ids=per_folder,
+                            switched_from_unread=True if switched_from_unread else None,
                         )
                 elif path != "/messages" and not path.startswith("/messages/"):
                     await self._open_inbox()
@@ -1240,12 +1481,12 @@ class MessagingMixin:
                 if target_folder != "other" or await self._can_enter_native_folder("other"):
                     scope, _, native_filter, route = await self._prepare_inbox_view(target_folder, "all")
                     await self._verify_inbox_view(route, target_folder, native_filter)
-                    matching_links, _, _ = await self._matching_conversation_links(
+                    matching_links, _, _ = await self._scan_folder_links(
                         scope,
                         url=url,
                         conversation_id=conversation_id,
                         numeric_id=False,
-                        folder=target_folder if target_folder != "inbox" else None,
+                        folder=target_folder,
                     )
         exact_links = [link for target, link in matching_links if target == url]
         if self.page.url.rstrip("/") == url and await self._visible(self.page.locator(_CONVERSATION)):
@@ -1563,13 +1804,13 @@ class MessagingMixin:
         buttons = self.page.locator('[data-testid="NewDM_Button"], [data-testid="chatNewMessageButton"]')
         if not await self._visible(buttons):
             return await self._profile_conversation(handle)
-        button = await self._one(buttons, check="new_conversation_button", expected=handle)
+        button = await self._one(buttons, check="new_conversation_button", expected_handle=handle)
         await button.click()
-        dialog = await self._wait_one(self.page.get_by_role("dialog"), check="new_conversation_dialog", expected=handle)
+        dialog = await self._wait_one(self.page.get_by_role("dialog"), check="new_conversation_dialog", expected_handle=handle)
         search = dialog.locator('[data-testid="searchPeople"], input[placeholder="Search people"]')
         if not await self._visible(search):
             search = dialog.get_by_role("combobox", name=re.compile(r"Search people", re.I))
-        await (await self._one(search, check="new_conversation_search", root=dialog, expected=handle)).fill(handle)
+        await (await self._one(search, check="new_conversation_search", root=dialog, expected_handle=handle)).fill(handle)
         deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
         selected = None
         while True:
@@ -1584,13 +1825,13 @@ class MessagingMixin:
             await asyncio.sleep(0.1)
         await selected.click()
         next_button = dialog.get_by_role("button", name=re.compile(r"^(?:Next|Start chat)$", re.I))
-        next_button = await self._one(next_button, check="new_conversation_next_button", root=dialog, expected=handle)
+        next_button = await self._one(next_button, check="new_conversation_next_button", root=dialog, expected_handle=handle)
         if not await next_button.is_enabled():
             raise BrowserActionError("send_disabled")
         await next_button.click()
         await self._wait_messaging_view(conversation=True)
         scope = await self._conversation_scope()
-        header = await self._wait_one(scope.locator(_HEADER), check="new_conversation_header", root=scope, expected=handle)
+        header = await self._wait_one(scope.locator(_HEADER), check="new_conversation_header", root=scope, expected_handle=handle)
         if not await self._exact_handle(header, handle):
             raise BrowserActionError("recipient_mismatch")
         # X must have assigned an allowlisted conversation route before sending.
@@ -1606,7 +1847,7 @@ class MessagingMixin:
         profile = await self._wait_one(self.page.locator('[data-testid="UserName"]'), "recipient_unverified")
         if not await self._exact_handle(profile, handle):
             raise BrowserActionError("recipient_mismatch")
-        button = await self._one(self.page.locator('[data-testid="sendDMFromProfile"]'), check="profile_conversation_dm_button", expected=handle)
+        button = await self._one(self.page.locator('[data-testid="sendDMFromProfile"]'), check="profile_conversation_dm_button", expected_handle=handle)
         if not await button.is_enabled():
             raise BrowserActionError("send_disabled")
         await self._messaging_blocked()
@@ -1694,6 +1935,14 @@ class MessagingMixin:
         error.diagnostics = diagnostics
         return error
 
+    async def _require_writable_before_composer(self, scope: Any, send_url: str) -> None:
+        """Single raise site for acceptance_required, strictly before any composer or send action."""
+        reply_state = await self._conversation_reply_state(scope)
+        if reply_state["acceptance_required"] is True:
+            raise await self._dom_error(
+                "acceptance_required", "send_message_acceptance_required", root=scope, expected=send_url
+            )
+
     @_safe_dom_errors("outcome_unknown")
     async def send_message(self, recipient: str, text: str) -> dict[str, Any]:
         """Send once and confirm a new outgoing bubble; never retry a write."""
@@ -1707,11 +1956,7 @@ class MessagingMixin:
             scope, _, _ = await self._open_conversation(recipient)
         await self._messaging_blocked()
         send_url, _ = conversation_url(self.page.url)
-        reply_state = await self._conversation_reply_state(scope)
-        if reply_state["acceptance_required"] is True:
-            raise await self._dom_error(
-                "acceptance_required", "send_message_acceptance_required", root=scope, expected=send_url
-            )
+        await self._require_writable_before_composer(scope, send_url)
         validator = getattr(self, "recipient_validator", None)
         expected_handle = handle_match.group(1) if handle_match else None
         verify_identity = validator is not None or expected_handle is not None

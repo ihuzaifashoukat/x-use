@@ -18,11 +18,11 @@ project follows [semantic versioning](https://semver.org/). See
   after accepting a request). `get_conversation`, `get_conversation_controls`,
   `manage_conversation` (`accept_request`) and `send_message` work on message
   requests by ID without reloading the unlocked chat session. Sending to an
-  unaccepted request returns `acceptance_required` before typing or clicking,
-  leaving the draft `pending` instead of `uncertain` so it can be approved
-  after accepting. `conversation_mismatch` and `unsupported_dom` errors now
-  carry a sanitized `detail` identifying the failed check, route and observed
-  DOM state.
+  unaccepted request returns `acceptance_required` before any composer or send
+  action, leaving the draft `pending` instead of `uncertain` so it can be
+  approved after accepting. `conversation_mismatch` and `unsupported_dom`
+  errors now carry an allowlisted `detail` identifying the failed check, route
+  and observed DOM state.
 
 ## [3.3.0] - 2026-11-16
 

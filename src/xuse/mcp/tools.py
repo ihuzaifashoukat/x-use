@@ -104,8 +104,8 @@ def guard(fn):
             if isinstance(e, BrowserActionError) and e.reason == "acceptance_required":
                 result["error"]["recovery"] = (
                     "This conversation is a message request that must be accepted before replying. "
-                    "Nothing was typed or sent; accept it with manage_conversation(operation='accept_request') "
-                    "and then approve the draft again."
+                    "Stopped before any composer or send action; accept it with "
+                    "manage_conversation(operation='accept_request') and then approve the draft again."
                 )
             if isinstance(e, BrowserSessionError) and getattr(e, "reason", None) == "session_expired":
                 result["error"]["recovery"] = "Close the session and refresh cookies if needed. Restart the MCP server if its browser disconnected, then resume account actions."

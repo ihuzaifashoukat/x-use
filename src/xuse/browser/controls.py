@@ -13,14 +13,14 @@ from .messaging import _safe_dom_errors as safe, _HEADER, _REQUEST_PROMPT, conve
 
 class ControlsMixin:
     async def _control_one(self, locator, reason='unsupported_dom', *, check='control_one',
-                           root=None, expected=None, include_folder=True):
+                           root=None, expected=None, expected_handle=None, include_folder=True):
         count = await locator.count()
         visible = await locator.is_visible() if count == 1 else False
         if count != 1 or not visible:
             if reason in ('unsupported_dom', 'conversation_mismatch'):
                 raise await self._dom_error(
-                    reason, check, root=root, expected=expected, include_folder=include_folder,
-                    count=count, visible=visible if count == 1 else None,
+                    reason, check, root=root, expected=expected, expected_handle=expected_handle,
+                    include_folder=include_folder, count=count, visible=visible if count == 1 else None,
                 )
             raise BrowserActionError(reason)
         return locator
@@ -128,24 +128,24 @@ class ControlsMixin:
         await self._wait_visible(header)
         await self._verify_profile_target(header, handle)
         region = header.locator('xpath=ancestor::div[.//button[substring(@data-testid, string-length(@data-testid)-6)="-follow" or substring(@data-testid, string-length(@data-testid)-8)="-unfollow"]][1]')
-        await self._control_one(region, check='unfollow_action_region', expected=handle, include_folder=False)
+        await self._control_one(region, check='unfollow_action_region', expected_handle=handle, include_folder=False)
         source = region.locator('button[data-testid$="-unfollow"]')
         inverse = region.locator('button[data-testid$="-follow"]')
         if await inverse.count() == 1 and await inverse.is_visible() and not await source.count():
             return self._result('unfollow_profile', 'already_done', handle=handle)
-        await self._control_one(source, check='unfollow_button', root=region, expected=handle, include_folder=False)
+        await self._control_one(source, check='unfollow_button', root=region, expected_handle=handle, include_folder=False)
         await self._verify_profile_target(header, handle)
         self._before_write()
         await source.click()
         dialog = self.page.get_by_role('dialog').filter(has=self.page.get_by_test_id('confirmationSheetConfirm'))
         await self._wait_visible(dialog)
-        await self._control_one(dialog, check='unfollow_confirm_dialog', expected=handle, include_folder=False)
+        await self._control_one(dialog, check='unfollow_confirm_dialog', expected_handle=handle, include_folder=False)
         # The confirmation must name the exact profile, not just say Unfollow.
         if not re.search(r'@' + re.escape(handle) + r'(?![A-Za-z0-9_])', await dialog.inner_text(), re.I):
             raise BrowserActionError('profile_mismatch')
         confirm = await self._control_one(
             dialog.get_by_test_id('confirmationSheetConfirm'),
-            check='unfollow_confirm_button', root=dialog, expected=handle, include_folder=False,
+            check='unfollow_confirm_button', root=dialog, expected_handle=handle, include_folder=False,
         )
         await self._verify_profile_target(header, handle)
         self._before_write()

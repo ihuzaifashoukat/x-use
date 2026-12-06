@@ -1,4 +1,12 @@
-"""Request acceptance state and native folder lookup across synthetic fixtures."""
+"""Contract fixtures for X's message-request UI and native folder lookup.
+
+These are contract fixtures modelling X's request UI as observed on 2026-12-06
+(row testid ``dm-message-request-item-<a>:<b>``, request folder route
+``/i/chat/requests/<id>``, optional ``/i/chat/requests/other/<id>`` sub-folder,
+and request prompt ``dm-message-request-prompt`` with
+``dm-message-request-accept-button``). They use fictional data without live X
+authentication; live validation is performed separately.
+"""
 import json
 
 import pytest
@@ -16,34 +24,40 @@ _MSG_OTHER = "44444444-4444-4444-8444-444444444444"
 _MSG_SENT = "55555555-5555-4555-8555-555555555555"
 
 
-def request_spa_document(*, has_other=True):
-    """Synthetic shadow-DOM /i/chat SPA with inbox, requests, optional other, and conversation panel."""
+def request_spa_document(*, has_other=True, duplicate_request=False, selection="all"):
+    """Contract fixture for shadow-DOM /i/chat with inbox, requests, optional other, and conversation panel."""
     config = json.dumps({
         "hasOther": has_other,
+        "duplicateRequest": duplicate_request,
+        "selection": selection,
         "sentUuid": _MSG_SENT,
         "threads": {
             "10-20": {
                 "folder": "inbox", "handle": "alice", "preview": "Alice\nMain inbox note",
-                "pending": False, "messages": [{"id": _MSG_INBOX, "text": "Main inbox note", "status": "sent"}],
+                "unread": False, "pending": False,
+                "messages": [{"id": _MSG_INBOX, "text": "Main inbox note", "status": "sent"}],
             },
             "10-50": {
                 "folder": "requests", "handle": "reqsender", "preview": "Member\nSynthetic request hello",
-                "pending": True, "messages": [{"id": _MSG_REQ, "text": "Synthetic request hello", "status": "sent"}],
+                "unread": False, "pending": True,
+                "messages": [{"id": _MSG_REQ, "text": "Synthetic request hello", "status": "sent"}],
             },
             "10-51": {
                 "folder": "requests", "handle": "openreq", "preview": "Member\nWritable request hello",
-                "pending": False, "messages": [{"id": _MSG_WRITABLE, "text": "Writable request hello", "status": "sent"}],
+                "unread": False, "pending": False,
+                "messages": [{"id": _MSG_WRITABLE, "text": "Writable request hello", "status": "sent"}],
             },
             "10-60": {
                 "folder": "other", "handle": "otherreq", "preview": "Member\nOther folder request",
-                "pending": True, "messages": [{"id": _MSG_OTHER, "text": "Other folder request", "status": "sent"}],
+                "unread": False, "pending": True,
+                "messages": [{"id": _MSG_OTHER, "text": "Other folder request", "status": "sent"}],
             },
         },
     })
     return """<div data-testid="xchatEmbedRoute" id="chat-host"></div><script>
       const cfg=CONFIG;
       const shadow=document.querySelector('#chat-host').attachShadow({mode:'open'});
-      let folder='inbox', selection='all', selectedId=null, sentCounter=0;
+      let folder='inbox', selection=cfg.selection, selectedId=null, sentCounter=0;
       const paths={inbox:'/i/chat',requests:'/i/chat/requests',other:'/i/chat/requests/other'};
       const routeFor=id=>{
         const t=cfg.threads[id];
@@ -94,7 +108,9 @@ def request_spa_document(*, has_other=True):
           };
           panel.append(trigger);
           const list=document.createElement('div');list.dataset.testid='dm-conversation-list';
-          for(const [id,t] of Object.entries(cfg.threads)) if(t.folder==='inbox') list.append(makeListRow(id,t));
+          let inboxCount=0;
+          for(const [id,t] of Object.entries(cfg.threads)) if(t.folder==='inbox'&&(selection==='all'||t.unread)){list.append(makeListRow(id,t));inboxCount++;}
+          if(!inboxCount){const empty=document.createElement('p');empty.textContent='No messages';list.append(empty);}
           panel.append(list);
         }else{
           const root=document.createElement('section');root.dataset.testid='dm-message-requests';
@@ -108,7 +124,10 @@ def request_spa_document(*, has_other=True):
           }
           const scroller=document.createElement('div');scroller.dataset.testid='dm-message-requests-scroller';
           let count=0;
-          for(const [id,t] of Object.entries(cfg.threads)) if(t.folder===folder){scroller.append(makeListRow(id,t));count++;}
+          for(const [id,t] of Object.entries(cfg.threads)) if(t.folder===folder){
+            scroller.append(makeListRow(id,t));count++;
+            if(cfg.duplicateRequest&&id==='10-50'){scroller.append(makeListRow(id,t));count++;}
+          }
           if(!count){const empty=document.createElement('p');empty.textContent='No messages';scroller.append(empty);}
           root.append(scroller);panel.append(root);
         }
@@ -275,11 +294,11 @@ async def test_accept_request_moves_chat_to_main_inbox_and_allows_send_by_id(app
     assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
 
 
-@pytest.mark.parametrize("has_other,expected_folders", [
-    (True, "searched_folders=inbox,requests,other"),
-    (False, "searched_folders=inbox,requests"),
+@pytest.mark.parametrize("has_other,expected_folders,expected_observed", [
+    (True, "searched_folders=inbox,requests,other", "observed_ids=inbox:10-20|requests:10-50,10-51|other:10-60"),
+    (False, "searched_folders=inbox,requests", "observed_ids=inbox:10-20|requests:10-50,10-51"),
 ])
-async def test_missing_numeric_id_after_searching_folders_raises_with_detail(app, has_other, expected_folders):
+async def test_missing_numeric_id_after_searching_folders_raises_with_detail(app, has_other, expected_folders, expected_observed):
     app.document("/i/chat", request_spa_document(has_other=has_other))
     await app.page.goto("https://x.com/i/chat")
     with pytest.raises(BrowserActionError) as exc:
@@ -288,6 +307,36 @@ async def test_missing_numeric_id_after_searching_folders_raises_with_detail(app
     assert "check=open_conversation_numeric_row_not_found" in exc.value.detail
     assert "expected_id=10-99" in exc.value.detail
     assert expected_folders in exc.value.detail
+    assert expected_observed in exc.value.detail
     assert "dm-message-requests" in exc.value.detail
     assert await app.page.locator("html").get_attribute("data-row-clicks") is None
     assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
+
+
+async def test_duplicate_request_row_raises_ambiguous_mismatch_without_clicking(app):
+    app.document("/i/chat", request_spa_document(duplicate_request=True))
+    await app.page.goto("https://x.com/i/chat")
+    with pytest.raises(BrowserActionError) as exc:
+        await app.adapter.get_conversation("10-50")
+    assert exc.value.reason == "conversation_mismatch"
+    assert "check=open_conversation_ambiguous_numeric_row" in exc.value.detail
+    assert "expected_folder=requests" in exc.value.detail
+    assert "match_count=2" in exc.value.detail
+    assert "observed_ids=inbox:10-20|requests:10-50,10-51" in exc.value.detail
+    assert await app.page.locator("html").get_attribute("data-row-clicks") is None
+    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
+
+
+async def test_unread_filter_switches_explicitly_to_all_and_reports_switch_in_detail(app):
+    app.document("/i/chat", request_spa_document(selection="unread"))
+    await app.page.goto("https://x.com/i/chat")
+    result = await app.adapter.get_conversation("10-20")
+    assert result["conversation_id"] == "10-20"
+    assert result["url"] == "https://x.com/i/chat/10-20"
+
+    await app.page.goto("https://x.com/i/chat")
+    with pytest.raises(BrowserActionError) as exc:
+        await app.adapter.get_conversation("10-99")
+    assert exc.value.reason == "conversation_mismatch"
+    assert "switched_from_unread=True" in exc.value.detail
+    assert "observed_ids=inbox:10-20|requests:10-50,10-51|other:10-60" in exc.value.detail

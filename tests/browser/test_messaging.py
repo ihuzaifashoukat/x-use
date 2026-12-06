@@ -643,7 +643,7 @@ async def test_numeric_open_mismatch_reports_check_url_ids_and_testids():
     assert "check=open_conversation_numeric_row_not_found" in detail
     assert "url=https://x.com/i/chat" in detail
     assert "expected_id=10-99" in detail
-    assert "observed_ids=10-20" in detail
+    assert "observed_ids=inbox:10-20" in detail
     assert "request_folder=none" in detail
     assert "dm-inbox-panel" in detail
     assert "Private snippet" not in detail
@@ -703,3 +703,49 @@ async def test_send_message_to_unaccepted_request_raises_acceptance_required():
     assert exc.value.reason == "acceptance_required"
     assert "check=send_message_acceptance_required" in exc.value.detail
     assert "url=https://x.com/i/chat/requests/10-50" in exc.value.detail
+
+
+def test_format_detail_enforces_allowlist_and_drops_text_and_display_names():
+    from xuse.browser.messaging import _format_detail
+
+    detail = _format_detail(
+        "open_conversation_numeric_row_not_found",
+        url="https://user:secret@x.com/i/chat/requests/10-50?token=private#frag",
+        expected_id="Member Name",
+        actual_id="10-50",
+        observed_ids=[("inbox", ["10-20", "Member Name"]), ("requests", ["10-50", "hello world"])],
+        participants=["alice", "Display Name"],
+        count=True,
+        rows=2,
+        testids=["dm-message-request-item-10:50", "invalid testid with spaces"],
+        text="Private DM body",
+        display_name="Netra Runtime",
+        cookie="auth_token=secret",
+    )
+    assert "check=open_conversation_numeric_row_not_found" in detail
+    assert "url=https://x.com/i/chat/requests/10-50" in detail
+    assert "actual_id=10-50" in detail
+    assert "observed_ids=inbox:10-20|requests:10-50" in detail
+    assert "participants=alice" in detail
+    assert "rows=2" in detail
+    assert "testids=dm-message-request-item-<id>" in detail
+    for forbidden in ("secret", "token", "private", "frag", "Member", "Netra", "Display", "Private DM", "cookie", "count=", "expected_id=", "invalid"):
+        assert forbidden not in detail
+
+
+@pytest.mark.asyncio
+async def test_failure_after_composer_fill_never_raises_acceptance_required():
+    browser = SendBrowser([], [message(message_id="new")], enabled=False)
+
+    async def fill_then_mount_prompt(value):
+        browser.field.value = value
+        prompt = Node(children={'[data-testid="dm-message-request-accept-button"]': [Node("Accept")]})
+        browser.page.children['[data-testid="dm-message-request-prompt"]'] = [prompt]
+
+    browser.field.fill = fill_then_mount_prompt
+    with pytest.raises(BrowserActionError) as exc:
+        await browser.send_message("10-20", "typed before failure")
+    assert exc.value.reason == "send_disabled"
+    assert exc.value.reason != "acceptance_required"
+    assert browser.field.value == "typed before failure"
+    assert browser.send.clicked == 0

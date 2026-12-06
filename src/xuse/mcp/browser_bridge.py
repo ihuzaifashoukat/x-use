@@ -12,7 +12,7 @@ from xuse.browser.errors import BrowserActionError
 from .executor import ToolError, resolve_account, require_active
 
 logger = logging.getLogger(__name__)
-# Pre-submit refusals where nothing was typed or clicked on X.
+# Refusals raised strictly before any composer or send action on X.
 _KNOWN_UNSENT_REASONS = frozenset({"acceptance_required"})
 
 
