@@ -684,3 +684,22 @@ async def test_controls_conversation_guard_and_reply_state_report_detail():
     assert "expected=https://x.com/i/chat/requests/10-20" in guard_err.value.detail
     assert "route_ok=False" in guard_err.value.detail
     assert "participants=alice" in guard_err.value.detail
+
+
+@pytest.mark.asyncio
+async def test_send_message_to_unaccepted_request_raises_acceptance_required():
+    prompt = Node(children={
+        '[data-testid="dm-message-request-accept-button"]': [Node("Accept")],
+    })
+    scope = Node(children={
+        '[data-testid="dm-message-request-prompt"]': [prompt],
+        '[data-testid="DMConversationHeader"]': [Node("@reqsender")],
+    })
+    page = Page(children={'[data-testid="dm-conversation-panel"]': [scope]})
+    page.url = "https://x.com/i/chat/requests/10-50"
+    browser = Browser(page)
+    with pytest.raises(BrowserActionError) as exc:
+        await browser.send_message("10-50", "hello")
+    assert exc.value.reason == "acceptance_required"
+    assert "check=send_message_acceptance_required" in exc.value.detail
+    assert "url=https://x.com/i/chat/requests/10-50" in exc.value.detail

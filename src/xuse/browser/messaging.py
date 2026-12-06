@@ -1068,6 +1068,110 @@ class MessagingMixin:
                 raise await self._dom_error("conversation_mismatch", "conversation_transition_timeout", expected=url, **last)
             await asyncio.sleep(0.1)
 
+    async def _matching_conversation_links(
+        self,
+        scope: Any,
+        *,
+        url: str,
+        conversation_id: str,
+        numeric_id: bool,
+        folder: str | None = None,
+    ) -> tuple[list[tuple[str, Any]], int, list[str]]:
+        matching: list[tuple[str, Any]] = []
+        observed_ids: list[str] = []
+        observed_seen: set[str] = set()
+        visible_links = await self._visible(scope.locator(_CONVERSATION_LINKS))
+        expected_prefix = (
+            f"https://x.com{_FOLDER_PATHS[folder]}/" if folder in ("requests", "other") else None
+        )
+        for link in visible_links:
+            href = await link.get_attribute("href")
+            try:
+                target, target_id = conversation_url(urljoin("https://x.com", href or ""))
+            except ValueError:
+                continue
+            if expected_prefix is not None:
+                if not target.startswith(expected_prefix):
+                    continue
+                if folder == "requests" and target.startswith("https://x.com/i/chat/requests/other/"):
+                    continue
+            if target_id not in observed_seen and len(observed_ids) < 5:
+                observed_seen.add(target_id)
+                observed_ids.append(target_id)
+            if target == url or (numeric_id and target_id == conversation_id):
+                matching.append((target, link))
+        return matching, len(visible_links), observed_ids
+
+    async def _current_folder_link_scope(self) -> tuple[Any, str | None]:
+        folder = self._request_folder()
+        if folder in ("requests", "other"):
+            roots = await self._visible(self.page.locator(_REQUEST_ROOT))
+            if len(roots) == 1:
+                scrollers = await self._visible(roots[0].locator(_REQUEST_SCROLLER))
+                if len(scrollers) == 1:
+                    return scrollers[0], folder
+        return self.page, None
+
+    async def _can_enter_native_folder(self, folder: str) -> bool:
+        current_folder = self._request_folder() or "inbox"
+        if folder == "other":
+            if current_folder == "inbox":
+                return bool(await self._visible(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]')))
+            roots = await self._visible(self.page.locator(_REQUEST_ROOT))
+            return len(roots) == 1 and bool(await self._visible(roots[0].locator('[data-testid="dm-message-requests-other-button"]')))
+        if folder == "requests":
+            if current_folder == "inbox":
+                return bool(await self._visible(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]')))
+            if current_folder == "other":
+                roots = await self._visible(self.page.locator(_REQUEST_ROOT))
+                return len(roots) == 1 and bool(await self._visible(roots[0].locator('[data-testid="dm-message-requests-back"]')))
+            return True
+        if current_folder != "inbox":
+            roots = await self._visible(self.page.locator(_REQUEST_ROOT))
+            return len(roots) == 1 and bool(await self._visible(roots[0].locator('[data-testid="dm-message-requests-back"]')))
+        return bool(await self._visible(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]')))
+
+    async def _find_numeric_conversation_in_other_folders(
+        self, url: str, conversation_id: str,
+    ) -> tuple[list[tuple[str, Any]], int, list[str], list[str]]:
+        """Search remaining native folders without reloading /i/chat."""
+        current_folder = self._request_folder() or "inbox"
+        searched = [current_folder]
+        last_visible_count = 0
+        last_observed: list[str] = []
+        candidates: list[str] = []
+        if current_folder == "inbox":
+            triggers = await self._visible(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]'))
+            if not triggers:
+                return [], 0, [], searched
+            if len(triggers) == 1 and (await triggers[0].inner_text()).strip() == "Unread":
+                candidates.append("inbox")
+            candidates.extend(["requests", "other"])
+        elif current_folder == "requests":
+            candidates.extend(["other", "inbox"])
+        else:
+            candidates.extend(["requests", "inbox"])
+
+        for folder in candidates:
+            if not await self._can_enter_native_folder(folder):
+                continue
+            scope, _, native_filter, route = await self._prepare_inbox_view(folder, "all")
+            await self._verify_inbox_view(route, folder, native_filter)
+            if folder not in searched:
+                searched.append(folder)
+            matching, visible_count, observed_ids = await self._matching_conversation_links(
+                scope,
+                url=url,
+                conversation_id=conversation_id,
+                numeric_id=True,
+                folder=folder if folder != "inbox" else None,
+            )
+            last_visible_count = visible_count
+            last_observed = observed_ids
+            if matching:
+                return matching, visible_count, observed_ids, searched
+        return [], last_visible_count, last_observed, searched
+
     async def _open_conversation(self, value: str) -> tuple[Any, str, str]:
         url, conversation_id = conversation_url(value)
         numeric_id = bool(_NUMERIC_CONVERSATION.fullmatch(value))
@@ -1080,22 +1184,14 @@ class MessagingMixin:
             else:
                 if current_id == conversation_id and await self._visible(self.page.locator(_CONVERSATION)):
                     selected_url = current_url
-        matching_links = []
-        exact_links = []
-        observed_ids: list[str] = []
-        observed_seen: set[str] = set()
-        visible_links = await self._visible(self.page.locator(_CONVERSATION_LINKS))
-        for link in visible_links:
-            href = await link.get_attribute("href")
-            try:
-                target, target_id = conversation_url(urljoin("https://x.com", href or ""))
-            except ValueError:
-                continue
-            if target_id not in observed_seen and len(observed_ids) < 5:
-                observed_seen.add(target_id)
-                observed_ids.append(target_id)
-            if target == url or (numeric_id and target_id == conversation_id):
-                matching_links.append((target, link))
+        link_scope, link_folder = await self._current_folder_link_scope()
+        matching_links, visible_link_count, observed_ids = await self._matching_conversation_links(
+            link_scope,
+            url=url,
+            conversation_id=conversation_id,
+            numeric_id=numeric_id,
+            folder=link_folder,
+        )
         if numeric_id:
             # Numeric pairs appear in both UIs. Bind an ID returned by the
             # inbox to its observed native route rather than translating it
@@ -1108,14 +1204,49 @@ class MessagingMixin:
             elif not matching_links:
                 path = urlsplit(self.page.url).path
                 if path == "/i/chat" or path.startswith("/i/chat/"):
-                    raise await self._dom_error(
-                        "conversation_mismatch", "open_conversation_numeric_row_not_found",
-                        expected=url, expected_id=conversation_id,
-                        visible_links=len(visible_links), observed_ids=observed_ids or "none",
+                    found, other_count, other_observed, searched = await self._find_numeric_conversation_in_other_folders(
+                        url, conversation_id
                     )
-                if path != "/messages" and not path.startswith("/messages/"):
+                    native = [item for item in found if urlsplit(item[0]).path.startswith("/i/chat/")]
+                    if native:
+                        matching_links = found
+                        url = native[0][0]
+                    else:
+                        raise await self._dom_error(
+                            "conversation_mismatch", "open_conversation_numeric_row_not_found",
+                            expected=url, expected_id=conversation_id,
+                            searched_folders=searched,
+                            visible_links=other_count if len(searched) > 1 else visible_link_count,
+                            observed_ids=(other_observed if len(searched) > 1 else observed_ids) or "none",
+                        )
+                elif path != "/messages" and not path.startswith("/messages/"):
                     await self._open_inbox()
                     return await self._open_conversation(value)
+        elif (
+            self.page.url.rstrip("/") != url
+            and not matching_links
+            and url.startswith("https://x.com/i/chat/")
+            and (self._inbox_path() == "/i/chat" or self._inbox_path().startswith("/i/chat/"))
+        ):
+            target_folder = (
+                "other" if url.startswith("https://x.com/i/chat/requests/other/")
+                else "requests" if url.startswith("https://x.com/i/chat/requests/")
+                else "inbox"
+            )
+            current_folder = self._request_folder() or "inbox"
+            if target_folder != current_folder and await self._can_enter_native_folder(target_folder):
+                if target_folder == "other" and current_folder == "inbox":
+                    await self._prepare_inbox_view("requests", "all")
+                if target_folder != "other" or await self._can_enter_native_folder("other"):
+                    scope, _, native_filter, route = await self._prepare_inbox_view(target_folder, "all")
+                    await self._verify_inbox_view(route, target_folder, native_filter)
+                    matching_links, _, _ = await self._matching_conversation_links(
+                        scope,
+                        url=url,
+                        conversation_id=conversation_id,
+                        numeric_id=False,
+                        folder=target_folder if target_folder != "inbox" else None,
+                    )
         exact_links = [link for target, link in matching_links if target == url]
         if self.page.url.rstrip("/") == url and await self._visible(self.page.locator(_CONVERSATION)):
             await self._messaging_blocked()
@@ -1576,6 +1707,11 @@ class MessagingMixin:
             scope, _, _ = await self._open_conversation(recipient)
         await self._messaging_blocked()
         send_url, _ = conversation_url(self.page.url)
+        reply_state = await self._conversation_reply_state(scope)
+        if reply_state["acceptance_required"] is True:
+            raise await self._dom_error(
+                "acceptance_required", "send_message_acceptance_required", root=scope, expected=send_url
+            )
         validator = getattr(self, "recipient_validator", None)
         expected_handle = handle_match.group(1) if handle_match else None
         verify_identity = validator is not None or expected_handle is not None

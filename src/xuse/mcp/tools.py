@@ -101,6 +101,12 @@ def guard(fn):
                     "conversation with get_conversation. Reconcile this action ID only after "
                     "observing whether the exact message was sent."
                 )
+            if isinstance(e, BrowserActionError) and e.reason == "acceptance_required":
+                result["error"]["recovery"] = (
+                    "This conversation is a message request that must be accepted before replying. "
+                    "Nothing was typed or sent; accept it with manage_conversation(operation='accept_request') "
+                    "and then approve the draft again."
+                )
             if isinstance(e, BrowserSessionError) and getattr(e, "reason", None) == "session_expired":
                 result["error"]["recovery"] = "Close the session and refresh cookies if needed. Restart the MCP server if its browser disconnected, then resume account actions."
             return failure(result)
@@ -365,7 +371,12 @@ def register_tools(server, ctx: Ctx) -> None:
                 record_outcome("executed", original_error=e)
             elif uses_playwright(ctx) and action_id:
                 record = ctx.safety_store.reference(draft.account, action_id) if ctx.safety_store else None
-                record_outcome("executed" if record and record["status"] == "succeeded" else "uncertain", original_error=e)
+                status = (
+                    "executed" if record and record["status"] == "succeeded"
+                    else "pending" if record and record["status"] == "failed"
+                    else "uncertain"
+                )
+                record_outcome(status, original_error=e)
             elif uses_playwright(ctx):
                 # Preflight/budget denial occurred before a write reservation.
                 # Keep the exact reviewed draft available after recovery.

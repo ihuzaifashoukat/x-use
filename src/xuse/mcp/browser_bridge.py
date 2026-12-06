@@ -7,9 +7,13 @@ import logging
 import time
 from contextlib import asynccontextmanager
 
+from xuse.browser.errors import BrowserActionError
+
 from .executor import ToolError, resolve_account, require_active
 
 logger = logging.getLogger(__name__)
+# Pre-submit refusals where nothing was typed or clicked on X.
+_KNOWN_UNSENT_REASONS = frozenset({"acceptance_required"})
 
 
 async def ordinary_read(ctx, account, operation, *args, deadline=None):
@@ -218,8 +222,9 @@ async def _browser_call_locked(ctx, account, operation, *args, kind="read", acti
         if policy is not None:
             if action_id:
                 try:
-                    await _settled_thread_call(policy.finish, account, action_id,
-                        "failed" if kind in ("read", "unlock") else "uncertain", action_id=action_id)
+                    known_unsent = isinstance(exc, BrowserActionError) and exc.reason in _KNOWN_UNSENT_REASONS
+                    outcome = "failed" if (kind in ("read", "unlock") or known_unsent) else "uncertain"
+                    await _settled_thread_call(policy.finish, account, action_id, outcome, action_id=action_id)
                 except asyncio.CancelledError:
                     # The ledger call settled before delivering cancellation.
                     # Still apply a detected challenge pause and retain the

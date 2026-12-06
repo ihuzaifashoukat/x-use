@@ -10,6 +10,20 @@ project follows [semantic versioning](https://semver.org/). See
 
 ## [Unreleased]
 
+### Fixed
+
+- Opening a conversation by numeric ID on `/i/chat` now searches the native
+  Requests and Other request folders when the row is not in the main inbox,
+  and searches back into the main inbox from a request folder (for example
+  after accepting a request). `get_conversation`, `get_conversation_controls`,
+  `manage_conversation` (`accept_request`) and `send_message` work on message
+  requests by ID without reloading the unlocked chat session. Sending to an
+  unaccepted request returns `acceptance_required` before typing or clicking,
+  leaving the draft `pending` instead of `uncertain` so it can be approved
+  after accepting. `conversation_mismatch` and `unsupported_dom` errors now
+  carry a sanitized `detail` identifying the failed check, route and observed
+  DOM state.
+
 ## [3.3.0] - 2026-11-16
 
 Quote posts, a cookie import that tolerates full Cookie-Editor exports, Playwright

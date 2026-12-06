@@ -1,4 +1,6 @@
-"""Request acceptance state is observed independently of the route."""
+"""Request acceptance state and native folder lookup across synthetic fixtures."""
+import json
+
 import pytest
 
 from test_messaging_dom import app, native_browser, conversation, entry  # noqa: F401
@@ -6,6 +8,160 @@ from xuse.browser.errors import BrowserActionError
 
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
+
+_MSG_INBOX = "11111111-1111-4111-8111-111111111111"
+_MSG_REQ = "22222222-2222-4222-8222-222222222222"
+_MSG_WRITABLE = "33333333-3333-4333-8333-333333333333"
+_MSG_OTHER = "44444444-4444-4444-8444-444444444444"
+_MSG_SENT = "55555555-5555-4555-8555-555555555555"
+
+
+def request_spa_document(*, has_other=True):
+    """Synthetic shadow-DOM /i/chat SPA with inbox, requests, optional other, and conversation panel."""
+    config = json.dumps({
+        "hasOther": has_other,
+        "sentUuid": _MSG_SENT,
+        "threads": {
+            "10-20": {
+                "folder": "inbox", "handle": "alice", "preview": "Alice\nMain inbox note",
+                "pending": False, "messages": [{"id": _MSG_INBOX, "text": "Main inbox note", "status": "sent"}],
+            },
+            "10-50": {
+                "folder": "requests", "handle": "reqsender", "preview": "Member\nSynthetic request hello",
+                "pending": True, "messages": [{"id": _MSG_REQ, "text": "Synthetic request hello", "status": "sent"}],
+            },
+            "10-51": {
+                "folder": "requests", "handle": "openreq", "preview": "Member\nWritable request hello",
+                "pending": False, "messages": [{"id": _MSG_WRITABLE, "text": "Writable request hello", "status": "sent"}],
+            },
+            "10-60": {
+                "folder": "other", "handle": "otherreq", "preview": "Member\nOther folder request",
+                "pending": True, "messages": [{"id": _MSG_OTHER, "text": "Other folder request", "status": "sent"}],
+            },
+        },
+    })
+    return """<div data-testid="xchatEmbedRoute" id="chat-host"></div><script>
+      const cfg=CONFIG;
+      const shadow=document.querySelector('#chat-host').attachShadow({mode:'open'});
+      let folder='inbox', selection='all', selectedId=null, sentCounter=0;
+      const paths={inbox:'/i/chat',requests:'/i/chat/requests',other:'/i/chat/requests/other'};
+      const routeFor=id=>{
+        const t=cfg.threads[id];
+        return t.folder==='inbox'?'/i/chat/'+id:t.folder==='other'?'/i/chat/requests/other/'+id:'/i/chat/requests/'+id;
+      };
+      const makeRow=msg=>{
+        const wrap=document.createElement('div');wrap.dataset.dmItemKey=msg.id;
+        const row=document.createElement('div');row.dataset.dmMessageRow=msg.id;row.dataset.testid='message-'+msg.id;row.dataset.sendStatus=msg.status;
+        const focus=document.createElement('div');focus.setAttribute('data-dm-message-focus-target','');
+        const body=document.createElement('div');body.dataset.testid='message-text-'+msg.id;body.textContent=msg.text;
+        const time=document.createElement('time');time.textContent='Now';
+        focus.append(body,time);row.append(focus);wrap.append(row);
+        return {wrap,row};
+      };
+      const render=()=>{
+        shadow.innerHTML='<style>[hidden]{display:none!important} textarea{display:block;width:300px;height:60px}</style><div data-testid="dm-container"><section data-testid="dm-inbox-panel"></section><div id="detail"></div></div>';
+        const panel=shadow.querySelector('[data-testid="dm-inbox-panel"]');
+        const makeListRow=(id,t)=>{
+          const isReq=t.folder!=='inbox';
+          const box=document.createElement('div');
+          box.dataset.testid=(isReq?'dm-message-request-item-':'dm-conversation-item-')+id.replace('-',':');
+          const a=document.createElement('a');a.href=routeFor(id);a.textContent=t.preview;
+          a.onclick=e=>{
+            e.preventDefault();
+            document.documentElement.dataset.rowClicks=String(Number(document.documentElement.dataset.rowClicks||0)+1);
+            selectedId=id;
+            history.pushState(null,'',routeFor(id));
+            render();
+          };
+          box.append(a);return box;
+        };
+        if(folder==='inbox'){
+          const trigger=document.createElement('button');trigger.dataset.testid='dm-inbox-dropdown-trigger';trigger.textContent=selection==='unread'?'Unread':'All';
+          trigger.onclick=()=>{
+            const old=panel.querySelector('[role="menu"]');if(old){old.remove();return;}
+            const menu=document.createElement('div');menu.dataset.testid='dm-inbox-dropdown-content';menu.setAttribute('role','menu');
+            for(const [val,label] of [['all','All'],['unread','Unread'],['requests','Requests']]){
+              const item=document.createElement('button');item.dataset.testid='dm-inbox-dropdown-'+val;item.setAttribute('role','menuitemradio');
+              item.setAttribute('aria-checked',selection===val?'true':'false');item.textContent=label;
+              item.onclick=()=>{
+                if(val==='requests'){folder='requests';selectedId=null;history.pushState(null,'',paths.requests);}
+                else{selection=val;history.pushState(null,'',selectedId?routeFor(selectedId):paths.inbox);}
+                render();
+              };
+              menu.append(item);
+            }
+            panel.append(menu);
+          };
+          panel.append(trigger);
+          const list=document.createElement('div');list.dataset.testid='dm-conversation-list';
+          for(const [id,t] of Object.entries(cfg.threads)) if(t.folder==='inbox') list.append(makeListRow(id,t));
+          panel.append(list);
+        }else{
+          const root=document.createElement('section');root.dataset.testid='dm-message-requests';
+          const back=document.createElement('button');back.dataset.testid='dm-message-requests-back';back.textContent='Back';
+          back.onclick=()=>{folder=folder==='other'?'requests':'inbox';selection='all';selectedId=null;history.pushState(null,'',paths[folder]);render();};
+          root.append(back);
+          if(folder==='requests'&&cfg.hasOther){
+            const other=document.createElement('button');other.dataset.testid='dm-message-requests-other-button';other.textContent='Other';
+            other.onclick=()=>{folder='other';selectedId=null;history.pushState(null,'',paths.other);render();};
+            root.append(other);
+          }
+          const scroller=document.createElement('div');scroller.dataset.testid='dm-message-requests-scroller';
+          let count=0;
+          for(const [id,t] of Object.entries(cfg.threads)) if(t.folder===folder){scroller.append(makeListRow(id,t));count++;}
+          if(!count){const empty=document.createElement('p');empty.textContent='No messages';scroller.append(empty);}
+          root.append(scroller);panel.append(root);
+        }
+        if(selectedId&&cfg.threads[selectedId]){
+          const t=cfg.threads[selectedId];
+          const view=document.createElement('section');view.dataset.testid='dm-conversation-panel';
+          const header=document.createElement('header');header.dataset.testid='dm-conversation-header';
+          const link=document.createElement('a');link.href='https://x.com/'+t.handle;link.textContent='@'+t.handle;
+          header.append(link);view.append(header);
+          const historyBox=document.createElement('div');historyBox.id='history';
+          for(const msg of t.messages) historyBox.append(makeRow(msg).wrap);
+          view.append(historyBox);
+          if(t.pending){
+            const prompt=document.createElement('section');prompt.dataset.testid='dm-message-request-prompt';
+            const accept=document.createElement('button');accept.dataset.testid='dm-message-request-accept-button';accept.textContent='Accept';
+            accept.onclick=()=>{
+              document.documentElement.dataset.acceptClicks=String(Number(document.documentElement.dataset.acceptClicks||0)+1);
+              t.pending=false;
+              t.folder='inbox';
+              folder='inbox';
+              history.replaceState(null,'','/i/chat/'+selectedId);
+              render();
+            };
+            prompt.append(accept);view.append(prompt);
+          }else{
+            const composer=document.createElement('textarea');composer.dataset.testid='dm-composer-textarea';
+            const controls=document.createElement('div');
+            const drawControls=()=>{
+              controls.replaceChildren();
+              if(composer.value){
+                const btn=document.createElement('button');btn.dataset.testid='dm-composer-send-button';btn.textContent='Send';
+                btn.onclick=()=>{
+                  document.documentElement.dataset.sendClicks=String(Number(document.documentElement.dataset.sendClicks||0)+1);
+                  const text=composer.value;
+                  const id=sentCounter++===0?cfg.sentUuid:'66666666-6666-4666-8666-666666666666';
+                  const msg={id,text,status:'pending'};t.messages.push(msg);
+                  const created=makeRow(msg);historyBox.append(created.wrap);
+                  setTimeout(()=>{msg.status='sent';created.row.dataset.sendStatus='sent';composer.value='';drawControls();},20);
+                };
+                controls.append(btn);
+              }else{
+                const voice=document.createElement('button');voice.dataset.testid='dm-composer-voice-button';voice.textContent='Voice';
+                controls.append(voice);
+              }
+            };
+            composer.addEventListener('input',drawControls);drawControls();
+            view.append(composer,controls);
+          }
+          shadow.querySelector('#detail').append(view);
+        }
+      };
+      render();
+      </script>""".replace("CONFIG", config)
 
 
 @pytest.mark.parametrize("pending", [True, False])
@@ -51,3 +207,87 @@ async def test_unwritable_composer_does_not_claim_reply_available(app, attribute
     await app.page.goto("https://x.com" + route)
     result = await app.adapter.get_conversation("https://x.com" + route)
     assert result["acceptance_required"] is False and result["can_reply"] is False
+
+
+@pytest.mark.parametrize("conv_id,expected_route,expected_text", [
+    ("10-50", "https://x.com/i/chat/requests/10-50", "Synthetic request hello"),
+    ("10-60", "https://x.com/i/chat/requests/other/10-60", "Other folder request"),
+])
+async def test_read_request_by_numeric_id_searches_requests_and_other_folders(app, conv_id, expected_route, expected_text):
+    app.document("/i/chat", request_spa_document())
+    await app.page.goto("https://x.com/i/chat")
+    result = await app.adapter.get_conversation(conv_id)
+    assert result["conversation_id"] == conv_id
+    assert result["url"] == expected_route
+    assert result["messages"][0]["text"] == expected_text
+    assert result["acceptance_required"] is True and result["can_reply"] is False
+    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
+
+
+async def test_send_to_unaccepted_request_raises_acceptance_required_without_typing(app):
+    app.document("/i/chat", request_spa_document())
+    await app.page.goto("https://x.com/i/chat")
+    with pytest.raises(BrowserActionError) as exc:
+        await app.adapter.send_message("10-50", "Reply before accept")
+    assert exc.value.reason == "acceptance_required"
+    assert "check=send_message_acceptance_required" in exc.value.detail
+    assert "url=https://x.com/i/chat/requests/10-50" in exc.value.detail
+    assert await app.clicks() == 0
+    assert await app.page.locator("html").get_attribute("data-accept-clicks") is None
+    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
+
+
+async def test_send_to_writable_request_succeeds_directly(app):
+    app.document("/i/chat", request_spa_document())
+    await app.page.goto("https://x.com/i/chat")
+    result = await app.adapter.send_message("10-51", "Direct reply to writable request")
+    assert result["success"] is True
+    assert result["conversation_id"] == "10-51"
+    assert result["url"] == "https://x.com/i/chat/requests/10-51"
+    assert result["message_id"] == _MSG_SENT
+    assert await app.clicks() == 1
+    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
+
+
+async def test_accept_request_moves_chat_to_main_inbox_and_allows_send_by_id(app):
+    app.document("/i/chat", request_spa_document())
+    await app.page.goto("https://x.com/i/chat")
+    accepted = await app.adapter.manage_conversation("10-50", "accept_request")
+    assert accepted["success"] is True
+    assert accepted["evidence"]["observed"] == "writable_composer"
+    assert await app.page.locator("html").get_attribute("data-accept-clicks") == "1"
+
+    # After accepting, 10-50 has left the requests folder and lives in main inbox.
+    requests_after = await app.adapter.get_inbox(folder="requests")
+    assert [row["conversation_id"] for row in requests_after["conversations"]] == ["10-51"]
+    inbox_after = await app.adapter.get_inbox(folder="inbox")
+    assert "10-50" in [row["conversation_id"] for row in inbox_after["conversations"]]
+
+    # Even starting from the requests folder, send_message("10-50", ...) finds
+    # the accepted conversation in the main inbox and sends cleanly without reload.
+    await app.adapter.get_inbox(folder="requests")
+    sent = await app.adapter.send_message("10-50", "Thanks for reaching out")
+    assert sent["success"] is True
+    assert sent["conversation_id"] == "10-50"
+    assert sent["url"] == "https://x.com/i/chat/10-50"
+    assert sent["message_id"] == _MSG_SENT
+    assert await app.clicks() == 1
+    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
+
+
+@pytest.mark.parametrize("has_other,expected_folders", [
+    (True, "searched_folders=inbox,requests,other"),
+    (False, "searched_folders=inbox,requests"),
+])
+async def test_missing_numeric_id_after_searching_folders_raises_with_detail(app, has_other, expected_folders):
+    app.document("/i/chat", request_spa_document(has_other=has_other))
+    await app.page.goto("https://x.com/i/chat")
+    with pytest.raises(BrowserActionError) as exc:
+        await app.adapter.get_conversation("10-99")
+    assert exc.value.reason == "conversation_mismatch"
+    assert "check=open_conversation_numeric_row_not_found" in exc.value.detail
+    assert "expected_id=10-99" in exc.value.detail
+    assert expected_folders in exc.value.detail
+    assert "dm-message-requests" in exc.value.detail
+    assert await app.page.locator("html").get_attribute("data-row-clicks") is None
+    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
