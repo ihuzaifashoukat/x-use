@@ -441,6 +441,9 @@ async def test_redirect_between_composer_fill_and_send_never_clicks():
     with pytest.raises(BrowserActionError) as exc:
         await browser.send_message("10-20", "hello")
     assert exc.value.reason == "conversation_mismatch"
+    assert "check=send_route_after_fill_mismatch" in exc.value.detail
+    assert "url=https://x.com/messages/10-30" in exc.value.detail
+    assert "expected=https://x.com/messages/10-20" in exc.value.detail
     assert browser.send.clicked == 0
 
 
@@ -454,6 +457,9 @@ async def test_redirect_during_policy_validation_never_clicks():
     with pytest.raises(BrowserActionError) as exc:
         await browser.send_message("10-20", "hello")
     assert exc.value.reason == "conversation_mismatch"
+    assert "check=send_route_before_click_mismatch" in exc.value.detail
+    assert "url=https://x.com/messages/10-30" in exc.value.detail
+    assert "expected=https://x.com/messages/10-20" in exc.value.detail
     assert browser.send.clicked == 0
 
 
@@ -617,3 +623,64 @@ def test_recipient_normalization(value, expected):
 def test_profile_recipient_rejects_untrusted_urls_routes_and_display_labels(value):
     with pytest.raises(ValueError):
         normalize_recipient(value)
+
+
+@pytest.mark.asyncio
+async def test_numeric_open_mismatch_reports_check_url_ids_and_testids():
+    page = Page(children={
+        'a[href^="/i/chat/"]': [Node("Private snippet", {"href": "/i/chat/10-20"})],
+        '[data-testid]': [
+            Node(attrs={"data-testid": "dm-inbox-panel"}),
+            Node(attrs={"data-testid": "dm-conversation-item-10:20"}),
+        ],
+    })
+    page.url = "https://x.com/i/chat"
+    browser = Browser(page)
+    with pytest.raises(BrowserActionError) as exc:
+        await browser.get_conversation("10-99")
+    assert exc.value.reason == "conversation_mismatch"
+    detail = exc.value.detail
+    assert "check=open_conversation_numeric_row_not_found" in detail
+    assert "url=https://x.com/i/chat" in detail
+    assert "expected_id=10-99" in detail
+    assert "observed_ids=10-20" in detail
+    assert "request_folder=none" in detail
+    assert "dm-inbox-panel" in detail
+    assert "Private snippet" not in detail
+
+
+@pytest.mark.asyncio
+async def test_controls_conversation_guard_and_reply_state_report_detail():
+    from xuse.browser.controls import ControlsMixin
+
+    class ControlsBrowser(ControlsMixin, Browser):
+        pass
+
+    page = Page(children={
+        '[data-testid="dm-message-request-prompt"]': [Node(attrs={"data-testid": "dm-message-request-prompt"})],
+        '[data-testid="dm-composer-textarea"]': [Node(attrs={"data-testid": "dm-composer-textarea"})],
+        '[data-testid]': [
+            Node(attrs={"data-testid": "dm-message-request-prompt"}),
+            Node(attrs={"data-testid": "dm-composer-textarea"}),
+        ],
+    })
+    page.url = "https://x.com/i/chat/requests/10-20"
+    browser = ControlsBrowser(page)
+    with pytest.raises(BrowserActionError) as conflict:
+        await browser._conversation_reply_state(page)
+    assert conflict.value.reason == "unsupported_dom"
+    assert "check=conversation_reply_state_conflict" in conflict.value.detail
+    assert "request_folder=requests" in conflict.value.detail
+    assert "prompts=1" in conflict.value.detail
+    assert "composers=1" in conflict.value.detail
+    assert "dm-message-request-prompt" in conflict.value.detail
+
+    page.url = "https://x.com/i/chat/10-30"
+    with pytest.raises(BrowserActionError) as guard_err:
+        await browser._conversation_guard(page, "https://x.com/i/chat/requests/10-20", {"alice"})
+    assert guard_err.value.reason == "conversation_mismatch"
+    assert "check=conversation_guard_mismatch" in guard_err.value.detail
+    assert "url=https://x.com/i/chat/10-30" in guard_err.value.detail
+    assert "expected=https://x.com/i/chat/requests/10-20" in guard_err.value.detail
+    assert "route_ok=False" in guard_err.value.detail
+    assert "participants=alice" in guard_err.value.detail

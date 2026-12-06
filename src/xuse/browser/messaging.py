@@ -380,6 +380,72 @@ def _profile_handle(href: str | None) -> str | None:
     return handle if handle not in _NON_PROFILE_ROUTES else None
 
 
+_TESTID_PRIORITY = re.compile(
+    r"(?:dm|chat|conv|message|request|dialog|menu|toast|composer|header|inbox|pin|passcode)",
+    re.I,
+)
+_TESTID_UUID = re.compile(
+    r"^(message(?:-text)?-)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z"
+)
+_TESTID_NATIVE_ROW = re.compile(
+    r"^(dm-(?:conversation-item|message-request-item)-)[0-9]{1,30}:[0-9]{1,30}\Z"
+)
+_SAFE_TESTID = re.compile(r"[A-Za-z0-9_.:<>-]{1,80}\Z")
+
+
+def _safe_url(url: Any) -> str:
+    if not isinstance(url, str) or not url:
+        return ""
+    clean = re.sub(r"[\x00-\x1f\x7f]+", "", url).strip()
+    if "://" not in clean:
+        return clean[:200]
+    parsed = urlsplit(clean)
+    host = parsed.hostname or ""
+    if parsed.port is not None:
+        host = f"{host}:{parsed.port}"
+    rendered = f"{parsed.scheme}://{host}{parsed.path}"
+    if parsed.query:
+        rendered += "?[query]"
+    if parsed.fragment:
+        rendered += "#[fragment]"
+    return rendered[:200]
+
+
+def _normalize_testid(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    match = _TESTID_UUID.fullmatch(value)
+    if match:
+        value = f"{match.group(1)}<uuid>"
+    else:
+        match = _TESTID_NATIVE_ROW.fullmatch(value)
+        if match:
+            value = f"{match.group(1)}<id>"
+    return value if _SAFE_TESTID.fullmatch(value) else None
+
+
+def _format_detail(check: str, *, url: Any = None, **fields: Any) -> str:
+    parts = [f"check={check}"]
+    if url is not None:
+        parts.append(f"url={_safe_url(url)}")
+    for key, value in fields.items():
+        if value is None:
+            continue
+        if isinstance(value, (list, tuple, set)):
+            rendered = ",".join(str(item) for item in value) if value else "none"
+        else:
+            rendered = str(value)
+        rendered = re.sub(r"[\x00-\x1f\x7f]+", " ", rendered).strip()
+        limit = 240 if key == "testids" else 160
+        if len(rendered) > limit:
+            rendered = rendered[: limit - 3] + "..."
+        parts.append(f"{key}={rendered}")
+    return "; ".join(parts)[:600]
+
+
 def _safe_dom_errors(reason: str):
     """Suppress Playwright call logs, which can include private message text."""
     def decorate(method):
@@ -410,13 +476,121 @@ class MessagingMixin:
                 return True
         return False
 
-    async def _one(self, locator: Any, reason: str = "unsupported_dom") -> Any:
+    async def _root_testids(self, root: Any = None, limit: int = 12) -> list[str]:
+        """Collect bounded, visible data-testid values at a checked root."""
+        target = root if root is not None else self.page
+        raw: list[str] = []
+        try:
+            if root is not None and hasattr(root, "evaluate_all"):
+                own = await root.evaluate_all(
+                    "nodes => nodes.slice(0, 2).map(n => n.getAttribute('data-testid')).filter(Boolean)"
+                )
+                if isinstance(own, list):
+                    raw.extend(own)
+            elif root is not None and hasattr(root, "get_attribute") and not hasattr(root, "count"):
+                own = await root.get_attribute("data-testid")
+                if own:
+                    raw.append(own)
+            locator = target.locator("[data-testid]")
+            if hasattr(locator, "evaluate_all"):
+                found = await locator.evaluate_all(
+                    """nodes => {
+                      const out = [];
+                      for (const node of nodes) {
+                        if (!node.getClientRects().length || ['hidden','collapse'].includes(getComputedStyle(node).visibility)) continue;
+                        const id = node.getAttribute('data-testid');
+                        if (id) out.push(id);
+                        if (out.length >= 200) break;
+                      }
+                      return out;
+                    }"""
+                )
+                if isinstance(found, list):
+                    raw.extend(found)
+            else:
+                count = await locator.count()
+                for i in range(min(count, 50)):
+                    node = locator.nth(i)
+                    if await node.is_visible():
+                        tid = await node.get_attribute("data-testid")
+                        if tid:
+                            raw.append(tid)
+        except Exception:
+            pass
+        prioritized: list[str] = []
+        other: list[str] = []
+        seen: set[str] = set()
+        for value in raw:
+            norm = _normalize_testid(value)
+            if not norm or norm in seen:
+                continue
+            seen.add(norm)
+            if _TESTID_PRIORITY.search(norm):
+                prioritized.append(norm)
+            else:
+                other.append(norm)
+        return (prioritized + other)[:limit]
+
+    async def _dom_detail(
+        self,
+        check: str,
+        *,
+        root: Any = None,
+        include_folder: bool = True,
+        include_testids: bool = True,
+        **fields: Any,
+    ) -> str:
+        extra = dict(fields)
+        if include_folder and "request_folder" not in extra:
+            extra["request_folder"] = self._request_folder() or "none"
+        if include_testids and "testids" not in extra:
+            testids = await self._root_testids(root)
+            if testids:
+                extra["testids"] = testids
+        return _format_detail(check, url=getattr(self.page, "url", ""), **extra)
+
+    async def _dom_error(
+        self,
+        reason: str,
+        check: str,
+        *,
+        root: Any = None,
+        include_folder: bool = True,
+        **fields: Any,
+    ) -> BrowserActionError:
+        return BrowserActionError(
+            reason,
+            detail=await self._dom_detail(check, root=root, include_folder=include_folder, **fields),
+        )
+
+    async def _one(
+        self,
+        locator: Any,
+        reason: str = "unsupported_dom",
+        *,
+        check: str = "expect_one",
+        root: Any = None,
+        expected: Any = None,
+    ) -> Any:
         visible = await self._visible(locator)
         if len(visible) != 1:
+            if reason in ("unsupported_dom", "conversation_mismatch"):
+                raise await self._dom_error(
+                    reason, check, root=root, expected=expected,
+                    visible_count=len(visible), total_count=await locator.count(),
+                )
             raise BrowserActionError(reason)
         return visible[0]
 
-    async def _wait_one(self, locator: Any, reason: str = "unsupported_dom") -> Any:
+    async def _wait_one(
+        self,
+        locator: Any,
+        reason: str = "unsupported_dom",
+        *,
+        check: str = "wait_one",
+        root: Any = None,
+        expected: Any = None,
+    ) -> Any:
         deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
         while True:
             await self._messaging_blocked()
@@ -424,6 +598,12 @@ class MessagingMixin:
             if len(visible) == 1:
                 return visible[0]
             if len(visible) > 1 or asyncio.get_running_loop().time() >= deadline:
+                if reason in ("unsupported_dom", "conversation_mismatch"):
+                    raise await self._dom_error(
+                        reason, check, root=root, expected=expected,
+                        visible_count=len(visible), total_count=await locator.count(),
+                        timed_out=len(visible) == 0,
+                    )
                 raise BrowserActionError(reason)
             await asyncio.sleep(0.1)
 
@@ -443,7 +623,8 @@ class MessagingMixin:
             if await self._visible(self.page.get_by_text(empty, exact=True)):
                 return
             if asyncio.get_running_loop().time() >= deadline:
-                raise BrowserActionError("unsupported_dom")
+                check = "wait_conversation_view_timeout" if conversation else "wait_inbox_view_timeout"
+                raise await self._dom_error("unsupported_dom", check)
             await asyncio.sleep(0.1)
 
     async def _open_inbox(self) -> None:
@@ -493,14 +674,17 @@ class MessagingMixin:
                 return folder
         return None
 
-    async def _wait_inbox_condition(self, predicate: Any) -> None:
+    async def _wait_inbox_condition(
+        self, predicate: Any, *, check: str = "wait_inbox_condition_timeout",
+        expected: Any = None, root: Any = None,
+    ) -> None:
         deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
         while True:
             await self._messaging_blocked()
             if await predicate():
                 return
             if asyncio.get_running_loop().time() >= deadline:
-                raise BrowserActionError("unsupported_dom")
+                raise await self._dom_error("unsupported_dom", check, root=root, expected=expected)
             await asyncio.sleep(0.1)
 
     async def _native_inbox_menu(self, value: str) -> bool:
@@ -509,22 +693,22 @@ class MessagingMixin:
         if not triggers:
             return False
         if len(triggers) != 1:
-            raise BrowserActionError("unsupported_dom")
+            raise await self._dom_error("unsupported_dom", "inbox_dropdown_trigger_multiple", expected=value, trigger_count=len(triggers))
         menu_selector = '[data-testid="dm-inbox-dropdown-content"][role="menu"]'
         if not await self._visible(self.page.locator(menu_selector)):
             await triggers[0].click()
-        menu = await self._wait_one(self.page.locator(menu_selector))
+        menu = await self._wait_one(self.page.locator(menu_selector), check="inbox_dropdown_menu_wait", expected=value)
         item_selector = f'[data-testid="dm-inbox-dropdown-{value}"][role="menuitemradio"]'
-        item = await self._one(menu.locator(item_selector))
+        item = await self._one(menu.locator(item_selector), check="inbox_dropdown_item", root=menu, expected=value)
         checked = await item.get_attribute("aria-checked")
         if checked not in {"true", "false"}:
-            raise BrowserActionError("unsupported_dom")
+            raise await self._dom_error("unsupported_dom", "inbox_dropdown_aria_checked", root=menu, expected=value, aria_checked=checked or "none")
         if checked == "false" or value == "requests":
             await item.click()
             if value == "requests":
                 async def arrived():
                     return self._inbox_path() == _FOLDER_PATHS["requests"] and bool(await self._visible(self.page.locator(_REQUEST_ROOT)))
-                await self._wait_inbox_condition(arrived)
+                await self._wait_inbox_condition(arrived, check="inbox_menu_requests_timeout", expected=_FOLDER_PATHS["requests"])
                 return True
             expected = "Unread" if value == "unread" else "All"
             async def selected():
@@ -532,19 +716,23 @@ class MessagingMixin:
                 return (self._native_main_inbox_route() and len(current) == 1
                         and (await current[0].inner_text()).strip() == expected
                         and not await self._visible(self.page.locator(menu_selector)))
-            await self._wait_inbox_condition(selected)
+            await self._wait_inbox_condition(selected, check="inbox_menu_select_timeout", expected=expected)
             # Confirm native selected state after the transition, rather than
             # trusting the requested click or a caption alone.
-            await (await self._one(self.page.locator(trigger_selector))).click()
-            menu = await self._wait_one(self.page.locator(menu_selector))
-            item = await self._one(menu.locator(item_selector))
+            await (await self._one(self.page.locator(trigger_selector), check="inbox_dropdown_reopen_trigger")).click()
+            menu = await self._wait_one(self.page.locator(menu_selector), check="inbox_dropdown_reopen_menu")
+            item = await self._one(menu.locator(item_selector), check="inbox_dropdown_reopen_item", root=menu, expected=value)
         selected_items = await self._visible(menu.locator('[role="menuitemradio"][aria-checked="true"]'))
-        if len(selected_items) != 1 or await item.get_attribute("aria-checked") != "true":
-            raise BrowserActionError("unsupported_dom")
-        await (await self._one(self.page.locator(trigger_selector))).click()
+        item_checked = await item.get_attribute("aria-checked")
+        if len(selected_items) != 1 or item_checked != "true":
+            raise await self._dom_error(
+                "unsupported_dom", "inbox_dropdown_selection_unconfirmed", root=menu, expected=value,
+                selected_count=len(selected_items), aria_checked=item_checked or "none",
+            )
+        await (await self._one(self.page.locator(trigger_selector), check="inbox_dropdown_close_trigger")).click()
         async def closed():
             return not await self._visible(self.page.locator(menu_selector))
-        await self._wait_inbox_condition(closed)
+        await self._wait_inbox_condition(closed, check="inbox_menu_close_timeout")
         return True
 
     async def _dismiss_request_info(self) -> None:
@@ -552,17 +740,20 @@ class MessagingMixin:
         if not dialogs:
             return
         if len(dialogs) != 1:
-            raise BrowserActionError("unsupported_dom")
+            raise await self._dom_error("unsupported_dom", "request_info_dialog_multiple", dialog_count=len(dialogs))
         dialog = dialogs[0]
-        await self._one(dialog.get_by_text("Message Requests", exact=True))
+        await self._one(dialog.get_by_text("Message Requests", exact=True), check="request_info_dialog_title", root=dialog)
         # Both apostrophe forms have been observed in the same informational sheet.
         await self._one(dialog.get_by_text(re.compile(
             "^" + re.escape(_REQUEST_INFO).replace("’", "['’]") + "$"
-        ), exact=True))
-        await (await self._one(dialog.get_by_role("button", name="Dismiss", exact=True))).click()
+        ), exact=True), check="request_info_dialog_body", root=dialog)
+        await (await self._one(
+            dialog.get_by_role("button", name="Dismiss", exact=True),
+            check="request_info_dialog_dismiss_button", root=dialog,
+        )).click()
         async def dismissed():
             return not await self._visible(self.page.locator('[data-testid="dm-message-requests-info-sheet"][role="dialog"]'))
-        await self._wait_inbox_condition(dismissed)
+        await self._wait_inbox_condition(dismissed, check="request_info_dismiss_timeout")
 
     async def _prepare_inbox_view(self, folder: str, inbox_filter: str) -> tuple[Any, str, str | None, str]:
         await self._open_inbox()
@@ -572,58 +763,70 @@ class MessagingMixin:
                 break
             previous = self._request_folder()
             await self._dismiss_request_info()
-            root = await self._one(self.page.locator(_REQUEST_ROOT))
-            await (await self._one(root.locator('[data-testid="dm-message-requests-back"]'))).click()
+            root = await self._one(self.page.locator(_REQUEST_ROOT), check="prepare_inbox_request_root", expected=desired_path)
+            await (await self._one(
+                root.locator('[data-testid="dm-message-requests-back"]'),
+                check="prepare_inbox_request_back", root=root, expected=desired_path,
+            )).click()
+            expected_back = _FOLDER_PATHS["requests"] if previous == "other" else _FOLDER_PATHS["inbox"]
             async def moved():
-                expected = _FOLDER_PATHS["requests"] if previous == "other" else _FOLDER_PATHS["inbox"]
-                return self._inbox_path() == expected
-            await self._wait_inbox_condition(moved)
+                return self._inbox_path() == expected_back
+            await self._wait_inbox_condition(moved, check="request_folder_back_timeout", expected=expected_back)
         if folder != "inbox":
             if self._request_folder() is None:
                 if not await self._native_inbox_menu("requests"):
-                    raise BrowserActionError("unsupported_dom")
+                    raise await self._dom_error("unsupported_dom", "prepare_inbox_requests_menu_missing", expected=desired_path, expected_folder=folder)
             await self._dismiss_request_info()
             if folder == "other" and self._request_folder() == "requests":
-                root = await self._one(self.page.locator(_REQUEST_ROOT))
-                await (await self._one(root.locator('[data-testid="dm-message-requests-other-button"]'))).click()
+                root = await self._one(self.page.locator(_REQUEST_ROOT), check="prepare_inbox_other_request_root", expected=desired_path)
+                await (await self._one(
+                    root.locator('[data-testid="dm-message-requests-other-button"]'),
+                    check="prepare_inbox_other_button", root=root, expected=desired_path,
+                )).click()
                 async def other_arrived():
                     return self._inbox_path() == desired_path
-                await self._wait_inbox_condition(other_arrived)
+                await self._wait_inbox_condition(other_arrived, check="request_folder_other_timeout", expected=desired_path)
             if self._request_folder() != folder:
-                raise BrowserActionError("conversation_mismatch")
-            root = await self._wait_one(self.page.locator(_REQUEST_ROOT))
-            scope = await self._wait_one(root.locator(_REQUEST_SCROLLER))
+                raise await self._dom_error("conversation_mismatch", "prepare_inbox_request_folder_mismatch", expected=desired_path, expected_folder=folder)
+            root = await self._wait_one(self.page.locator(_REQUEST_ROOT), check="prepare_inbox_wait_request_root", expected=desired_path)
+            scope = await self._wait_one(root.locator(_REQUEST_SCROLLER), check="prepare_inbox_wait_request_scroller", root=root, expected=desired_path)
             return scope, _REQUEST_ROWS, None, self.page.url
         native_filter = "unread" if inbox_filter == "unread" else "all"
         native = await self._native_inbox_menu(native_filter)
         await self._wait_messaging_view()
         roots = await self._visible(self.page.locator(_INBOX))
         if len(roots) > 1:
-            raise BrowserActionError("unsupported_dom")
+            raise await self._dom_error("unsupported_dom", "prepare_inbox_multiple_roots", root_count=len(roots))
         return roots[0] if roots else self.page, _CONVERSATION_ROWS, native_filter if native else None, self.page.url
 
     async def _verify_inbox_view(self, route: str, folder: str, native_filter: str | None) -> None:
         await self._messaging_blocked()
         if self.page.url != route:
-            raise BrowserActionError("conversation_mismatch")
+            raise await self._dom_error("conversation_mismatch", "verify_inbox_route_changed_before", expected=_safe_url(route), expected_folder=folder)
         if folder != "inbox":
             if self._request_folder() != folder:
-                raise BrowserActionError("conversation_mismatch")
-            root = await self._one(self.page.locator(_REQUEST_ROOT))
-            await self._one(root.locator(_REQUEST_SCROLLER))
+                raise await self._dom_error("conversation_mismatch", "verify_inbox_request_folder_mismatch", expected=_safe_url(route), expected_folder=folder)
+            root = await self._one(self.page.locator(_REQUEST_ROOT), check="verify_inbox_request_root", expected=_safe_url(route))
+            await self._one(root.locator(_REQUEST_SCROLLER), check="verify_inbox_request_scroller", root=root, expected=_safe_url(route))
         elif native_filter is not None:
-            trigger = await self._one(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]'))
-            if not self._native_main_inbox_route() or (await trigger.inner_text()).strip() != ("Unread" if native_filter == "unread" else "All"):
-                raise BrowserActionError("conversation_mismatch")
+            trigger = await self._one(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]'), check="verify_inbox_dropdown_trigger", expected=_safe_url(route))
+            expected_label = "Unread" if native_filter == "unread" else "All"
+            observed_label = (await trigger.inner_text()).strip()
+            main_route = self._native_main_inbox_route()
+            if not main_route or observed_label != expected_label:
+                raise await self._dom_error(
+                    "conversation_mismatch", "verify_inbox_native_filter_mismatch", expected=_safe_url(route),
+                    main_route=main_route, expected_label=expected_label, observed_label=observed_label[:40] or "empty",
+                )
         if self.page.url != route:
-            raise BrowserActionError("conversation_mismatch")
+            raise await self._dom_error("conversation_mismatch", "verify_inbox_route_changed_after", expected=_safe_url(route), expected_folder=folder)
 
     async def _inbox_snapshot(self, scope: Any = None, *, row_selector: str = _CONVERSATION_ROWS,
                               folder: str = "inbox") -> tuple[list[dict[str, Any]], bool]:
         if scope is None:
             roots = await self._visible(self.page.locator(_INBOX))
             if len(roots) > 1:
-                raise BrowserActionError("unsupported_dom")
+                raise await self._dom_error("unsupported_dom", "inbox_snapshot_multiple_roots", root_count=len(roots))
             scope = roots[0] if len(roots) == 1 else self.page
         locator = scope.locator(row_selector)
         if hasattr(locator, "evaluate_all"):
@@ -647,7 +850,10 @@ class MessagingMixin:
                 seen[url] = parsed
                 results.append(parsed)
             if not results and not await self._visible(scope.get_by_text(_EMPTY_INBOX, exact=True)):
-                raise BrowserActionError("unsupported_dom")
+                raise await self._dom_error(
+                    "unsupported_dom", "inbox_snapshot_no_rows_or_empty", root=scope,
+                    expected_folder=folder, raw_rows=len(snapshot["rows"]), dom_count=snapshot["count"],
+                )
             return results, snapshot["count"] > 200
         count = await locator.count()
         rows = [locator.nth(i) for i in range(min(count, 200)) if await locator.nth(i).is_visible()]
@@ -683,7 +889,10 @@ class MessagingMixin:
             seen[url] = parsed
             results.append(parsed)
         if not results and not await self._visible(scope.get_by_text(_EMPTY_INBOX, exact=True)):
-            raise BrowserActionError("unsupported_dom")
+            raise await self._dom_error(
+                "unsupported_dom", "inbox_snapshot_no_rows_or_empty_locator", root=scope,
+                expected_folder=folder, raw_rows=len(rows), dom_count=count,
+            )
         return results, count > 200
 
     @staticmethod
@@ -754,12 +963,12 @@ class MessagingMixin:
         if len(roots) == 1:
             return roots[0]
         if len(roots) > 1:
-            raise BrowserActionError("unsupported_dom")
+            raise await self._dom_error("unsupported_dom", "conversation_scope_multiple_roots", root_count=len(roots))
         # Legacy DmActivityViewport contains messages but excludes the composer.
         # Its enclosing main is the common scope for both; ambiguity fails closed.
-        root = await self._one(self.page.locator('main, [role="main"]'))
+        root = await self._one(self.page.locator('main, [role="main"]'), check="conversation_scope_main")
         if not await self._visible(root.locator(f"{_ENTRIES}, {_COMPOSER}, {_HEADER}")):
-            raise BrowserActionError("unsupported_dom")
+            raise await self._dom_error("unsupported_dom", "conversation_scope_missing_elements", root=root)
         return root
 
     async def _conversation_transition_snapshot(self) -> dict[str, Any] | None:
@@ -810,6 +1019,7 @@ class MessagingMixin:
         old_keys = {row["key"] for row in previous["rows"]} if previous else set()
         old_profiles = {_profile_handle(href) for header in previous["headers"] for href in header[1]} if previous else set()
         old_profiles.discard(None)
+        last: dict[str, Any] = {"url_matched": False, "snapshot": False}
         while True:
             await self._messaging_blocked()
             if self.page.url.rstrip("/") == url:
@@ -834,8 +1044,28 @@ class MessagingMixin:
                     # while the driver is reading the panel.
                     if header_ready and content_ready and changed and self.page.url.rstrip("/") == url:
                         return
+                    last = {
+                        "url_matched": self.page.url.rstrip("/") == url,
+                        "snapshot": True,
+                        "header_ready": header_ready,
+                        "header_changed": header_changed,
+                        "header_count": len(current["headers"]),
+                        "profiles": sorted(profiles) if profiles else "none",
+                        "old_profiles": sorted(old_profiles) if old_profiles else "none",
+                        "content_ready": content_ready,
+                        "changed": changed,
+                        "rows": len(current["rows"]),
+                        "stale_rows": sum(row["key"] in old_keys for row in current["rows"]) if current["rows"] else None,
+                        "blank_rows": sum(row["text"] is None or not row["text"].strip() for row in current["rows"]) if current["rows"] else None,
+                        "empty": current["empty"],
+                        "request_prompt": current["request"],
+                    }
+                else:
+                    last = {"url_matched": True, "snapshot": False}
+            else:
+                last = {"url_matched": False, "snapshot": False}
             if asyncio.get_running_loop().time() >= deadline:
-                raise BrowserActionError("conversation_mismatch")
+                raise await self._dom_error("conversation_mismatch", "conversation_transition_timeout", expected=url, **last)
             await asyncio.sleep(0.1)
 
     async def _open_conversation(self, value: str) -> tuple[Any, str, str]:
@@ -852,12 +1082,18 @@ class MessagingMixin:
                     selected_url = current_url
         matching_links = []
         exact_links = []
-        for link in await self._visible(self.page.locator(_CONVERSATION_LINKS)):
+        observed_ids: list[str] = []
+        observed_seen: set[str] = set()
+        visible_links = await self._visible(self.page.locator(_CONVERSATION_LINKS))
+        for link in visible_links:
             href = await link.get_attribute("href")
             try:
                 target, target_id = conversation_url(urljoin("https://x.com", href or ""))
             except ValueError:
                 continue
+            if target_id not in observed_seen and len(observed_ids) < 5:
+                observed_seen.add(target_id)
+                observed_ids.append(target_id)
             if target == url or (numeric_id and target_id == conversation_id):
                 matching_links.append((target, link))
         if numeric_id:
@@ -872,7 +1108,11 @@ class MessagingMixin:
             elif not matching_links:
                 path = urlsplit(self.page.url).path
                 if path == "/i/chat" or path.startswith("/i/chat/"):
-                    raise BrowserActionError("conversation_mismatch")
+                    raise await self._dom_error(
+                        "conversation_mismatch", "open_conversation_numeric_row_not_found",
+                        expected=url, expected_id=conversation_id,
+                        visible_links=len(visible_links), observed_ids=observed_ids or "none",
+                    )
                 if path != "/messages" and not path.startswith("/messages/"):
                     await self._open_inbox()
                     return await self._open_conversation(value)
@@ -885,15 +1125,15 @@ class MessagingMixin:
                 await self._wait_conversation_transition(url, pending[1], deadline)
                 self._pending_conversation_transition = None
         elif len(exact_links) > 1:
-            raise BrowserActionError("unsupported_dom")
+            raise await self._dom_error("unsupported_dom", "open_conversation_multiple_links", expected=url, expected_id=conversation_id, link_count=len(exact_links))
         elif exact_links:
             await self._messaging_blocked()
             previous_url = self.page.url
             previous = await self._conversation_transition_snapshot()
             if self.page.url != previous_url:
-                raise BrowserActionError("conversation_mismatch")
+                raise await self._dom_error("conversation_mismatch", "open_conversation_url_drifted_before_click", expected=url, expected_id=conversation_id, previous_url=_safe_url(previous_url))
             if previous and len(previous["headers"]) > 1:
-                raise BrowserActionError("unsupported_dom")
+                raise await self._dom_error("unsupported_dom", "open_conversation_multiple_previous_headers", expected=url, expected_id=conversation_id, header_count=len(previous["headers"]))
             try:
                 _, previous_id = conversation_url(previous_url)
             except ValueError:
@@ -901,7 +1141,7 @@ class MessagingMixin:
             if previous_id is not None and previous_id != conversation_id and previous is None:
                 # A selected but hidden/unmounted detail gives no baseline
                 # against which to reject its stale reappearance after click.
-                raise BrowserActionError("conversation_mismatch")
+                raise await self._dom_error("conversation_mismatch", "open_conversation_missing_previous_baseline", expected=url, expected_id=conversation_id, previous_id=previous_id)
             if previous_id == conversation_id:
                 # Accepted requests can keep their request route while the
                 # inbox offers the main route for the very same conversation.
@@ -918,9 +1158,9 @@ class MessagingMixin:
         try:
             actual_url, actual_id = conversation_url(self.page.url)
         except ValueError:
-            raise BrowserActionError("conversation_mismatch") from None
+            raise await self._dom_error("conversation_mismatch", "open_conversation_invalid_final_url", expected=url, expected_id=conversation_id) from None
         if actual_id != conversation_id:
-            raise BrowserActionError("conversation_mismatch")
+            raise await self._dom_error("conversation_mismatch", "open_conversation_id_mismatch", expected=url, expected_id=conversation_id, actual_id=actual_id)
         return await self._conversation_scope(), actual_url, actual_id
 
     async def _message_snapshot(self, scope: Any, maximum: int | None = None) -> list[dict[str, Any]]:
@@ -954,13 +1194,13 @@ class MessagingMixin:
                     # Bind the unique authored body to this verified row UUID.
                     body = await self._one(entry.locator(
                         f'[data-dm-message-focus-target] [data-testid="message-text-{message_id}"]'
-                    ))
+                    ), check="message_snapshot_modern_body", root=entry)
                     owner = body.locator('xpath=ancestor::*[@data-dm-message-row][1]')
                     if await owner.get_attribute("data-dm-message-row") != message_id:
-                        raise BrowserActionError("unsupported_dom")
+                        raise await self._dom_error("unsupported_dom", "message_snapshot_modern_owner_mismatch", root=entry)
                     text = await body.evaluate(_MODERN_BODY_TEXT)
                     if text is None:
-                        raise BrowserActionError("unsupported_dom")
+                        raise await self._dom_error("unsupported_dom", "message_snapshot_modern_text_ambiguous", root=entry)
             status = await entry.get_attribute("data-status") or await entry.get_attribute("data-send-status")
             pending = status in {"pending", "sending", "failed", "error"} or bool(await self._visible(entry.locator('[data-testid="messageSending"], [data-testid="messageError"]')))
             result.append({
@@ -995,7 +1235,7 @@ class MessagingMixin:
                 "maximum": 200, "textSelector": _ENTRY_TEXT,
             })
             if snapshot.get("error"):
-                raise BrowserActionError("unsupported_dom")
+                raise await self._dom_error("unsupported_dom", "read_message_window_modern_body_error", root=scope)
             return snapshot["messages"], snapshot["dom_count"]
         # The small locator-only seam used by offline unit fixtures.
         return await self._message_snapshot(scope, maximum=200), await locator.count()
@@ -1018,11 +1258,11 @@ class MessagingMixin:
             if messages or await self._visible(scope.get_by_text(_EMPTY_CONVERSATION, exact=True)):
                 break
             if asyncio.get_running_loop().time() >= deadline:
-                raise BrowserActionError("unsupported_dom")
+                raise await self._dom_error("unsupported_dom", "get_conversation_wait_messages_timeout", root=scope, expected=url, expected_id=resolved_id, dom_count=dom_count)
             await asyncio.sleep(0.1)
         actual_url, actual_id = conversation_url(self.page.url)
         if actual_url != url or actual_id != resolved_id:
-            raise BrowserActionError("conversation_mismatch")
+            raise await self._dom_error("conversation_mismatch", "get_conversation_route_changed_after_messages", root=scope, expected=url, expected_id=resolved_id, actual_id=actual_id)
         snapshot_count = len(messages)
         if before_message_id is not None:
             positions = [i for i, row in enumerate(messages) if row["message_id"] == before_message_id]
@@ -1039,7 +1279,7 @@ class MessagingMixin:
             participants = []
         reply_state = await self._conversation_reply_state(scope)
         if self.page.url.rstrip("/") != url:
-            raise BrowserActionError("conversation_mismatch")
+            raise await self._dom_error("conversation_mismatch", "get_conversation_route_changed_after_reply_state", root=scope, expected=url, expected_id=resolved_id, participants=participants or "none")
         return {
             "conversation_id": resolved_id, "url": url, "messages": selected,
             "count": len(selected), "limit": limit,
@@ -1061,9 +1301,13 @@ class MessagingMixin:
         prompts = await self._visible(scope.locator(_REQUEST_PROMPT))
         composers = await self._visible(scope.locator(_COMPOSER))
         if len(prompts) > 1 or len(composers) > 1 or (prompts and composers):
-            raise BrowserActionError("unsupported_dom")
+            raise await self._dom_error("unsupported_dom", "conversation_reply_state_conflict", root=scope, prompts=len(prompts), composers=len(composers))
         if prompts:
-            await self._one(prompts[0].locator('[data-testid="dm-message-request-accept-button"]'))
+            await self._one(
+                prompts[0].locator('[data-testid="dm-message-request-accept-button"]'),
+                check="conversation_reply_state_accept_button",
+                root=prompts[0],
+            )
             return {"acceptance_required": True, "can_reply": False,
                     "reply_state_source": "visible_request_prompt"}
         if composers:
@@ -1156,13 +1400,13 @@ class MessagingMixin:
                     raise
             await asyncio.sleep(0.1)
 
-    def _assert_send_route(self, expected_url: str) -> None:
+    async def _assert_send_route(self, expected_url: str, *, stage: str = "send", scope: Any = None) -> None:
         try:
             actual_url, _ = conversation_url(self.page.url)
         except ValueError:
-            raise BrowserActionError("conversation_mismatch") from None
+            raise await self._dom_error("conversation_mismatch", f"send_route_{stage}_invalid_url", root=scope, expected=expected_url) from None
         if actual_url != expected_url:
-            raise BrowserActionError("conversation_mismatch")
+            raise await self._dom_error("conversation_mismatch", f"send_route_{stage}_mismatch", root=scope, expected=expected_url)
 
     async def _new_conversation(self, handle: str) -> Any:
         # A native profile Message action may already have opened the exact
@@ -1188,13 +1432,13 @@ class MessagingMixin:
         buttons = self.page.locator('[data-testid="NewDM_Button"], [data-testid="chatNewMessageButton"]')
         if not await self._visible(buttons):
             return await self._profile_conversation(handle)
-        button = await self._one(buttons)
+        button = await self._one(buttons, check="new_conversation_button", expected=handle)
         await button.click()
-        dialog = await self._wait_one(self.page.get_by_role("dialog"))
+        dialog = await self._wait_one(self.page.get_by_role("dialog"), check="new_conversation_dialog", expected=handle)
         search = dialog.locator('[data-testid="searchPeople"], input[placeholder="Search people"]')
         if not await self._visible(search):
             search = dialog.get_by_role("combobox", name=re.compile(r"Search people", re.I))
-        await (await self._one(search)).fill(handle)
+        await (await self._one(search, check="new_conversation_search", root=dialog, expected=handle)).fill(handle)
         deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
         selected = None
         while True:
@@ -1209,20 +1453,20 @@ class MessagingMixin:
             await asyncio.sleep(0.1)
         await selected.click()
         next_button = dialog.get_by_role("button", name=re.compile(r"^(?:Next|Start chat)$", re.I))
-        next_button = await self._one(next_button)
+        next_button = await self._one(next_button, check="new_conversation_next_button", root=dialog, expected=handle)
         if not await next_button.is_enabled():
             raise BrowserActionError("send_disabled")
         await next_button.click()
         await self._wait_messaging_view(conversation=True)
         scope = await self._conversation_scope()
-        header = await self._wait_one(scope.locator(_HEADER))
+        header = await self._wait_one(scope.locator(_HEADER), check="new_conversation_header", root=scope, expected=handle)
         if not await self._exact_handle(header, handle):
             raise BrowserActionError("recipient_mismatch")
         # X must have assigned an allowlisted conversation route before sending.
         try:
             conversation_url(self.page.url)
         except ValueError:
-            raise BrowserActionError("conversation_mismatch") from None
+            raise await self._dom_error("conversation_mismatch", "new_conversation_invalid_url", root=scope, expected_handle=handle) from None
         return scope
 
     async def _profile_conversation(self, handle: str) -> Any:
@@ -1231,7 +1475,7 @@ class MessagingMixin:
         profile = await self._wait_one(self.page.locator('[data-testid="UserName"]'), "recipient_unverified")
         if not await self._exact_handle(profile, handle):
             raise BrowserActionError("recipient_mismatch")
-        button = await self._one(self.page.locator('[data-testid="sendDMFromProfile"]'))
+        button = await self._one(self.page.locator('[data-testid="sendDMFromProfile"]'), check="profile_conversation_dm_button", expected=handle)
         if not await button.is_enabled():
             raise BrowserActionError("send_disabled")
         await self._messaging_blocked()
@@ -1244,16 +1488,20 @@ class MessagingMixin:
         try:
             conversation_url(self.page.url)
         except ValueError:
-            raise BrowserActionError("conversation_mismatch") from None
+            raise await self._dom_error("conversation_mismatch", "profile_conversation_invalid_url", root=scope, expected_handle=handle) from None
         return scope
 
     async def _composer(self, scope: Any) -> tuple[Any, Any]:
-        composer = await self._one(scope.locator(_COMPOSER))
+        composer = await self._one(scope.locator(_COMPOSER), check="composer_input", root=scope)
         if not await composer.is_enabled():
             raise BrowserActionError("send_disabled")
         # The observed modern UI shows a voice button while blank and mounts
         # its Send button only after native typing.
-        send = None if await composer.get_attribute("data-testid") == "dm-composer-textarea" else await self._one(scope.locator(_SEND))
+        send = (
+            None
+            if await composer.get_attribute("data-testid") == "dm-composer-textarea"
+            else await self._one(scope.locator(_SEND), check="composer_send_button", root=scope)
+        )
         return composer, send
 
     async def _composer_value(self, composer: Any) -> str:
@@ -1339,14 +1587,16 @@ class MessagingMixin:
         before = await self._message_snapshot(scope)
         await composer.fill(text)
         await self._messaging_blocked()
-        self._assert_send_route(send_url)
+        await self._assert_send_route(send_url, stage="after_fill", scope=scope)
         if send is None:
-            send = await self._wait_one(scope.locator(_SEND))
+            send = await self._wait_one(
+                scope.locator(_SEND), check="send_message_wait_send_button", root=scope, expected=send_url
+            )
         if not await send.is_enabled():
             raise BrowserActionError("send_disabled")
         modern = await send.get_attribute("data-testid") == "dm-composer-send-button"
         if modern and before and not before[-1]["message_id"]:
-            raise BrowserActionError("unsupported_dom")
+            raise await self._dom_error("unsupported_dom", "send_message_missing_anchor_id", root=scope, expected=send_url, before_count=len(before))
         if verify_identity:
             current_participants = await self._participant_handles(scope, expected_handle)
             if current_participants != participants:
@@ -1378,7 +1628,7 @@ class MessagingMixin:
                     await result
             if validator is not None:
                 await self._validate_participants(validator, current_participants)
-            self._assert_send_route(send_url)
+            await self._assert_send_route(send_url, stage="before_click", scope=scope)
             await send.click()
             deadline = asyncio.get_running_loop().time() + self.messaging_confirmation_timeout_ms / 1000
             while True:
@@ -1425,11 +1675,11 @@ class MessagingMixin:
             return []
         fields = await self._visible(self.page.locator(_PIN_SEGMENT))
         if len(fields) > 4:
-            raise BrowserActionError("unsupported_dom")
+            raise await self._dom_error("unsupported_dom", "passcode_segments_too_many", field_count=len(fields))
         by_label = {await field.get_attribute("aria-label"): field for field in fields}
         labels = [f"Digit {index} of 4" for index in range(1, 5)]
         if len(by_label) != len(fields) or not set(by_label).issubset(labels):
-            raise BrowserActionError("unsupported_dom")
+            raise await self._dom_error("unsupported_dom", "passcode_segments_unexpected_labels", field_count=len(fields), unique_labels=len(by_label))
         # The recovery route and prompt can mount before all four fields.
         # Partial, correctly labelled fields are hydration, never permission
         # to enter any digit. Unknown or duplicate labels still fail closed.
@@ -1462,8 +1712,9 @@ class MessagingMixin:
                     raise
             segments = await self._segmented_passcode_fields()
             if segments:
-                if len(pin) != 4 or await self._visible(self.page.locator(_PIN_INPUT)):
-                    raise BrowserActionError("unsupported_dom")
+                standard_visible = bool(await self._visible(self.page.locator(_PIN_INPUT)))
+                if len(pin) != 4 or standard_visible:
+                    raise await self._dom_error("unsupported_dom", "unlock_segmented_pin_mismatch", pin_len_ok=len(pin) == 4, standard_visible=standard_visible)
                 fields = segments
                 segmented = True
                 break
@@ -1472,12 +1723,12 @@ class MessagingMixin:
                             or bool(await self._visible(self.page.get_by_text(_PASSCODE_PROMPT, exact=True)))
                             or bool(await self._visible(self.page.locator(_PIN_SEGMENT))))
             if standard and (self._on_passcode_recovery() or await self._visible(self.page.locator(_PIN_SEGMENT))):
-                raise BrowserActionError("unsupported_dom")
+                raise await self._dom_error("unsupported_dom", "unlock_ambiguous_pin_gate", on_recovery=self._on_passcode_recovery())
             if len(standard) == 1:
                 fields = standard
                 break
             if len(standard) > 1:
-                raise BrowserActionError("unsupported_dom")
+                raise await self._dom_error("unsupported_dom", "unlock_multiple_pin_inputs", input_count=len(standard))
             if not gate_pending and await self._visible(self.page.locator(_INBOX)):
                 # The inbox shell remains mounted behind the recovery gate.
                 # Require rendered rows or an explicit empty state, and keep
@@ -1493,7 +1744,7 @@ class MessagingMixin:
                     else:
                         return {"success": True, "action": "unlock_messages", "status": "already_unlocked", "source": "browser_dom"}
             if asyncio.get_running_loop().time() >= deadline:
-                raise BrowserActionError("unsupported_dom")
+                raise await self._dom_error("unsupported_dom", "unlock_wait_gate_timeout", on_recovery=self._on_passcode_recovery())
             await asyncio.sleep(0.1)
         try:
             if any([not await field.is_enabled() for field in fields]):
@@ -1515,7 +1766,7 @@ class MessagingMixin:
             else:
                 await fields[0].fill(pin)
                 buttons = self.page.get_by_role("button", name=re.compile(r"^(?:Unlock|Continue|Confirm|Next)$", re.I))
-                submit = await self._one(buttons)
+                submit = await self._one(buttons, check="unlock_submit_button")
                 if not await submit.is_enabled():
                     raise BrowserActionError("unlock_failed")
                 await submit.click()

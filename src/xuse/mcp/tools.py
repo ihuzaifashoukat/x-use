@@ -90,6 +90,8 @@ def guard(fn):
                 value = getattr(e, field, None)
                 if value is not None:
                     result["error"][field] = value
+            if isinstance(e, BrowserSessionError) and isinstance(e.detail, str) and e.detail:
+                result["error"]["detail"] = ex.sanitize_text(e.detail)
             diagnostics = _send_diagnostics(e)
             if diagnostics is not None:
                 result["error"]["diagnostics"] = diagnostics

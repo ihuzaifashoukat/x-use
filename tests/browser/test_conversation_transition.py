@@ -35,6 +35,12 @@ async def test_previous_conversation_is_not_relabelled_after_url_update():
         with pytest.raises(BrowserActionError) as failure:
             await browser.get_conversation(target)
         assert failure.value.reason == "conversation_mismatch"
+        assert "check=conversation_transition_timeout" in failure.value.detail
+        assert f"url={target}" in failure.value.detail
+        assert f"expected={target}" in failure.value.detail
+        assert "header_ready=False" in failure.value.detail
+        assert "content_ready=False" in failure.value.detail
+        assert "Previous fixture body" not in failure.value.detail
     assert link.clicked == 1 and browser.navigated == []
 
 

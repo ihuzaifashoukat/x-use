@@ -79,3 +79,20 @@ async def test_other_errors_never_receive_send_diagnostics(error):
         error.reason = "send_unconfirmed"
     result = await wire_error(error)
     assert "diagnostics" not in json.loads(result.content[0].text)["error"]
+
+
+@pytest.mark.asyncio
+async def test_browser_error_detail_is_exposed_and_sanitized_on_wire():
+    detail = "check=open_conversation_numeric_row_not_found; url=https://user:secret@x.com/i/chat; expected_id=10-20"
+    error = BrowserActionError("conversation_mismatch", detail=detail)
+    result = await wire_error(error)
+    assert result.is_error is True
+    envelope = json.loads(result.content[0].text)
+    assert envelope["error"]["reason"] == "conversation_mismatch"
+    assert envelope["error"]["detail"] == (
+        "check=open_conversation_numeric_row_not_found; url=https://***@x.com/i/chat; expected_id=10-20"
+    )
+    assert "secret" not in result.model_dump_json()
+
+    empty = await wire_error(BrowserActionError("conversation_mismatch"))
+    assert "detail" not in json.loads(empty.content[0].text)["error"]
