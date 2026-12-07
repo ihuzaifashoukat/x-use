@@ -88,7 +88,8 @@ class ControlsMixin:
 
     async def _manage_accept_request(self, conversation_id):
         try:
-            scope, url, resolved = await self._open_conversation(conversation_id)
+            with self._embed_recovery_scope():
+                scope, url, resolved = await self._open_conversation(conversation_id)
             participants = await self._wait_participants(scope)
             if await self._visible(self.page.get_by_test_id('toast')):
                 raise BrowserActionError('unsupported_dom', detail=await self._accept_detail(
@@ -626,7 +627,8 @@ class ControlsMixin:
 
     @safe('read_failed')
     async def get_conversation_controls(self, conversation_id):
-        scope, url, resolved = await self._open_conversation(conversation_id)
+        with self._embed_recovery_scope():
+            scope, url, resolved = await self._open_conversation(conversation_id)
         participants = await self._wait_participants(scope)
         state = await self._conversation_reply_state(scope)
         actions = []
@@ -675,7 +677,8 @@ class ControlsMixin:
             raise BrowserActionError('invalid_input')
         if operation == 'accept_request':
             return await self._manage_accept_request(conversation_id)
-        scope, url, resolved = await self._open_conversation(conversation_id)
+        with self._embed_recovery_scope():
+            scope, url, resolved = await self._open_conversation(conversation_id)
         participants = await self._wait_participants(scope)
         if await self._visible(self.page.get_by_test_id('toast')):
             raise await self._dom_error('unsupported_dom', 'manage_conversation_toast_present', expected=url, expected_id=resolved, operation=operation)

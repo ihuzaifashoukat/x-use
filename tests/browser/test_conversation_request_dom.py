@@ -8,11 +8,12 @@ and request prompt ``dm-message-request-prompt`` with
 authentication; live validation is performed separately.
 """
 import json
+import time
 
 import pytest
 
 from test_messaging_dom import app, native_browser, conversation, entry  # noqa: F401
-from xuse.browser.errors import BrowserActionError
+from xuse.browser.errors import BrowserActionError, BrowserBlocked
 
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
@@ -642,3 +643,204 @@ async def test_accept_then_send_past_bottom_bar_end_to_end(app):
     assert await app.clicks() == 1
     convo = await app.adapter.get_conversation("10-50")
     assert convo["messages"][-1]["text"] == "Reply after accepting request"
+
+
+def embed_load_error_document(
+    *,
+    has_button=True,
+    clears_on_click=True,
+    error_text="Something went wrong loading Chat. Please try again.",
+    bottom_bar=False,
+    conversation_mode=False,
+    folder_error=False,
+):
+    """Contract fixture for X's xchatEmbedLoadError inside an open shadow root."""
+    cfg = json.dumps({
+        "hasButton": has_button,
+        "clearsOnClick": clears_on_click,
+        "errorText": error_text,
+        "bottomBar": bottom_bar,
+        "conversationMode": conversation_mode,
+        "folderError": folder_error,
+        "msgId": _MSG_INBOX,
+    })
+    return """<div data-testid="AppTabBar_DirectMessage_Link">DM</div>
+      <div data-testid="AppTabBar_More_Menu">More</div>
+      <div data-testid="xchatEmbedRoute" id="chat-host"></div>
+      <div data-testid="xchatEmbedOverlays" style="width:1px;height:1px">.</div>
+      <script>
+      const cfg=CFG;
+      const shadow=document.querySelector('#chat-host').attachShadow({mode:'open'});
+      const renderInbox=()=>{
+        shadow.innerHTML='<section data-testid="dm-inbox-panel">' +
+          (cfg.folderError ? '<button data-testid="dm-inbox-dropdown-trigger">All</button>' : '') +
+          '<div data-testid="dm-conversation-list">' +
+          '<div data-testid="dm-conversation-item-10:20"><a href="/i/chat/10-20">Alice\\nMain inbox note</a></div>' +
+          '</div></section>';
+        if(cfg.folderError){
+          const panel=shadow.querySelector('[data-testid="dm-inbox-panel"]');
+          const trigger=panel.querySelector('[data-testid="dm-inbox-dropdown-trigger"]');
+          trigger.onclick=()=>{
+            const menu=document.createElement('div');menu.dataset.testid='dm-inbox-dropdown-content';menu.setAttribute('role','menu');
+            const req=document.createElement('button');req.dataset.testid='dm-inbox-dropdown-requests';
+            req.setAttribute('role','menuitemradio');req.setAttribute('aria-checked','false');req.textContent='Requests';
+            req.onclick=()=>{
+              history.pushState(null,'','/i/chat/requests');
+              renderError(()=>{
+                shadow.innerHTML='<section data-testid="dm-message-requests">' +
+                  '<div data-testid="dm-message-requests-scroller">' +
+                  '<div data-testid="dm-message-request-item-10:50"><a href="/i/chat/requests/10-50">Member\\nReq note</a></div>' +
+                  '</div></section>';
+              });
+            };
+            menu.append(req);panel.append(menu);
+          };
+        }
+      };
+      const renderConversation=()=>{
+        shadow.innerHTML='<section data-testid="dm-conversation-panel">' +
+          '<header data-testid="dm-conversation-header"><a href="https://x.com/alice">@alice</a></header>' +
+          '<div data-dm-item-key="'+cfg.msgId+'"><div data-dm-message-row="'+cfg.msgId+'" data-testid="message-'+cfg.msgId+'" data-send-status="sent">' +
+          '<div data-dm-message-focus-target><div data-testid="message-text-'+cfg.msgId+'">Recovered chat message</div></div></div></div>' +
+          '<textarea data-testid="dm-composer-textarea"></textarea></section>';
+      };
+      const renderError=(onRecover)=>{
+        shadow.innerHTML='';
+        const box=document.createElement('div');box.dataset.testid='xchatEmbedLoadError';
+        if(cfg.bottomBar){box.style.cssText='position:fixed;left:0;right:0;bottom:0;height:80px;z-index:10;background:#fff;';}
+        const msg=document.createElement('p');msg.textContent=cfg.errorText;box.append(msg);
+        if(cfg.hasButton){
+          const btn=document.createElement('button');btn.textContent='Retry';
+          btn.onclick=()=>{
+            document.documentElement.dataset.retryClicks=String(Number(document.documentElement.dataset.retryClicks||0)+1);
+            if(cfg.clearsOnClick){setTimeout(onRecover,25);}
+          };
+          box.append(btn);
+        }
+        shadow.append(box);
+        if(cfg.bottomBar&&!document.querySelector('[data-testid="BottomBar"]')){
+          const bar=document.createElement('div');bar.dataset.testid='BottomBar';
+          bar.style.cssText='position:fixed;left:0;right:0;bottom:0;height:120px;z-index:40;';
+          bar.innerHTML='<div style="width:100%;height:100%"><a data-testid="AppTabBar_Home_Link" href="/home" style="display:inline-block;width:100%;height:100%">Home</a></div>';
+          document.body.append(bar);
+        }
+      };
+      if(cfg.folderError){renderInbox();}
+      else if(cfg.conversationMode){renderError(renderConversation);}
+      else{renderError(renderInbox);}
+      </script>""".replace("CFG", cfg)
+
+
+async def test_chat_embed_load_error_retry_button_recovers_inbox(app):
+    app.document("/i/chat", embed_load_error_document(has_button=True, clears_on_click=True, bottom_bar=True))
+    result = await app.adapter.get_inbox()
+    assert result["count"] == 1
+    assert result["conversations"][0]["conversation_id"] == "10-20"
+    assert app.adapter._last_embed_recoveries == 1
+    assert app.adapter._last_embed_recovery == "button"
+    assert await app.page.locator("html").get_attribute("data-retry-clicks") == "1"
+    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
+
+
+async def test_chat_embed_load_error_without_button_reloads_and_recovers_inbox(app):
+    loads = 0
+    error_doc = (
+        '<!doctype html><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
+        + embed_load_error_document(has_button=False)
+    )
+    ok_doc = (
+        '<!doctype html><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
+        + request_spa_document()
+    )
+
+    def serve():
+        nonlocal loads
+        loads += 1
+        return error_doc if loads == 1 else ok_doc
+
+    app.documents["/i/chat"] = serve
+    result = await app.adapter.get_inbox()
+    assert result["count"] == 1
+    assert result["conversations"][0]["conversation_id"] == "10-20"
+    assert app.adapter._last_embed_recoveries == 1
+    assert app.adapter._last_embed_recovery == "reload"
+    assert loads == 2
+
+
+@pytest.mark.parametrize("has_button,expected_recovery", [(True, "button"), (False, "reload")])
+async def test_chat_embed_load_error_persistent_raises_chat_unavailable_fast(app, has_button, expected_recovery):
+    app.document(
+        "/i/chat",
+        embed_load_error_document(
+            has_button=has_button,
+            clears_on_click=False,
+            error_text="Chat service temporarily unavailable. Try again shortly.",
+        ),
+    )
+    previous_timeout = app.adapter.messaging_timeout_ms
+    app.adapter.messaging_timeout_ms = 60_000
+    started = time.monotonic()
+    try:
+        with pytest.raises(BrowserActionError) as exc:
+            await app.adapter.get_inbox()
+    finally:
+        app.adapter.messaging_timeout_ms = previous_timeout
+    elapsed = time.monotonic() - started
+    assert elapsed < 10.0
+    assert exc.value.reason == "chat_unavailable"
+    detail = exc.value.detail
+    assert "check=chat_embed_load_error" in detail
+    assert "url=https://x.com/i/chat" in detail
+    assert "recoveries=2" in detail
+    assert f"recovery={expected_recovery}" in detail
+    assert "embed_error=Chat service temporarily unavailable. Try again shortly." in detail
+    assert "testids=xchatEmbedLoadError,xchatEmbedRoute,xchatEmbedOverlays" in detail
+
+
+@pytest.mark.parametrize("pin_mode", ["standard", "segmented"])
+async def test_chat_embed_load_error_reload_to_pin_raises_pin_required(app, pin_mode):
+    loads = 0
+    error_doc = (
+        '<!doctype html><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
+        + embed_load_error_document(has_button=False)
+    )
+    if pin_mode == "standard":
+        pin_doc = (
+            '<!doctype html><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
+            '<main><h1>Enter your PIN</h1><input type="password" inputmode="numeric" name="pin"></main>'
+        )
+    else:
+        pin_doc = (
+            '<!doctype html><meta charset="utf-8"><button data-testid="SideNav_AccountSwitcher_Button">Account</button>'
+            '<div id="host"></div><script>'
+            'history.replaceState(null,"","/i/chat/pin/recovery");'
+            'const s=document.querySelector("#host").attachShadow({mode:"open"});'
+            's.innerHTML="<h1>Enter Passcode</h1>" + [1,2,3,4].map(i=>'
+            '\'<input type="text" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Digit \'+i+\' of 4">\').join("");'
+            '</script>'
+        )
+
+    def serve():
+        nonlocal loads
+        loads += 1
+        return error_doc if loads == 1 else pin_doc
+
+    app.documents["/i/chat"] = serve
+    with pytest.raises(BrowserBlocked) as exc:
+        await app.adapter.get_inbox()
+    assert exc.value.reason == "pin_required"
+    assert loads == 2
+
+
+async def test_chat_embed_load_error_recovers_on_conversation_view_and_folder_switch(app):
+    app.document("/i/chat/10-20", embed_load_error_document(has_button=True, clears_on_click=True, conversation_mode=True))
+    convo = await app.adapter.get_conversation("https://x.com/i/chat/10-20")
+    assert convo["conversation_id"] == "10-20"
+    assert convo["messages"][0]["text"] == "Recovered chat message"
+    assert app.adapter._last_embed_recoveries == 1
+
+    app.document("/i/chat", embed_load_error_document(has_button=True, clears_on_click=True, folder_error=True))
+    await app.page.goto("https://x.com/i/chat")
+    reqs = await app.adapter.get_inbox(folder="requests")
+    assert [row["conversation_id"] for row in reqs["conversations"]] == ["10-50"]
+    assert app.adapter._last_embed_recoveries == 1

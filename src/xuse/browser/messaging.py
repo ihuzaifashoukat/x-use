@@ -12,6 +12,7 @@ import asyncio
 import inspect
 import re
 import uuid
+from contextlib import contextmanager
 from functools import wraps
 from collections import Counter
 from datetime import datetime, timezone
@@ -41,6 +42,12 @@ _REQUEST_ROWS = '[data-testid^="dm-message-request-item-"]'
 _REQUEST_ROOT = '[data-testid="dm-message-requests"]'
 _REQUEST_SCROLLER = '[data-testid="dm-message-requests-scroller"]'
 _REQUEST_PROMPT = '[data-testid="dm-message-request-prompt"]'
+_CHAT_EMBED_LOAD_ERROR = '[data-testid="xchatEmbedLoadError"]'
+_CHAT_EMBED_TESTIDS = (
+    '[data-testid="xchatEmbedLoadError"], '
+    '[data-testid="xchatEmbedRoute"], '
+    '[data-testid="xchatEmbedOverlays"]'
+)
 _FOLDER_PATHS = {"inbox": "/i/chat", "requests": "/i/chat/requests", "other": "/i/chat/requests/other"}
 _NATIVE_ROW_ID = re.compile(r"dm-(?:conversation-item|message-request-item)-[0-9]{1,30}:[0-9]{1,30}\Z")
 _REQUEST_INFO = "Message requests from accounts you don’t follow live here. To reply to their messages, you need to accept the request."
@@ -382,6 +389,11 @@ def _profile_handle(href: str | None) -> str | None:
     return handle if handle not in _NON_PROFILE_ROUTES else None
 
 
+_TESTID_EMBED_ORDER = {
+    "xchatEmbedLoadError": 0,
+    "xchatEmbedRoute": 1,
+    "xchatEmbedOverlays": 2,
+}
 _TESTID_COMPOSER_PRIORITY = re.compile(r"(?:composer|send)", re.I)
 _TESTID_PROMPT_PRIORITY = re.compile(
     r"(?:request|prompt|accept|decline|delete|block|report|footer|composer|send|dialog|sheet|confirm|toast)",
@@ -425,6 +437,7 @@ _KNOWN_CHROME_OBSTRUCTIONS = frozenset({
 _INTERCEPT_TESTID_RE = re.compile(r'data-testid="([^"]{1,120})"')
 _DETAIL_CLICK_BLOCKERS = frozenset({"intercepted", "not_stable", "outside_viewport", "not_visible", "not_enabled", "other"})
 _DETAIL_CLICK_METHODS = frozenset({"native", "dom"})
+_DETAIL_RECOVERY = frozenset({"button", "reload"})
 _DETAIL_HIT_TAGS = frozenset({
     "div", "span", "section", "button", "a", "dialog", "main", "header", "footer",
     "nav", "aside", "article", "form", "input", "textarea", "svg", "p", "ul", "li", "body", "html",
@@ -628,6 +641,18 @@ def _fmt_popup_id(value: Any) -> str | None:
     return value if isinstance(value, str) and _SAFE_POPUP_ID.fullmatch(value) else None
 
 
+def _fmt_embed_error(value: Any) -> str | None:
+    """Sanitize visible text extracted strictly from xchatEmbedLoadError."""
+    if not isinstance(value, str):
+        return None
+    cleaned = re.sub(r"[\t\n\r\f\v]+", " ", value)
+    cleaned = re.sub(r"[\x00-\x1f\x7f-\x9f]+", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return None
+    return cleaned[:120]
+
+
 _DETAIL_ALLOWLIST: dict[str, Any] = {
     "expected": _fmt_expected,
     "previous_url": _fmt_route,
@@ -704,6 +729,9 @@ _DETAIL_ALLOWLIST: dict[str, Any] = {
     "prompt_controls": _fmt_controls,
     "dialog_controls": _fmt_controls,
     "popup_id": _fmt_popup_id,
+    "recoveries": _fmt_int,
+    "recovery": _fmt_enum(_DETAIL_RECOVERY),
+    "embed_error": _fmt_embed_error,
     "testids": _fmt_testids,
 }
 
@@ -857,6 +885,29 @@ class MessagingMixin:
                 own = await root.get_attribute("data-testid")
                 if own:
                     raw.append(own)
+            if target is self.page:
+                embed_loc = target.locator(_CHAT_EMBED_TESTIDS)
+                if hasattr(embed_loc, "evaluate_all"):
+                    embed_found = await embed_loc.evaluate_all(
+                        """nodes => {
+                          const out = [];
+                          for (const node of nodes) {
+                            if (!node.getClientRects().length || ['hidden','collapse'].includes(getComputedStyle(node).visibility)) continue;
+                            const id = node.getAttribute('data-testid');
+                            if (id) out.push(id);
+                          }
+                          return out;
+                        }"""
+                    )
+                    if isinstance(embed_found, list):
+                        raw.extend(embed_found)
+                else:
+                    for i in range(min(await embed_loc.count(), 10)):
+                        node = embed_loc.nth(i)
+                        if await node.is_visible():
+                            tid = await node.get_attribute("data-testid")
+                            if tid:
+                                raw.append(tid)
             locator = target.locator("[data-testid]")
             if hasattr(locator, "evaluate_all"):
                 found = await locator.evaluate_all(
@@ -905,6 +956,7 @@ class MessagingMixin:
                             raw.append(tid)
         except Exception:
             pass
+        embed_priority: list[str] = []
         composer_priority: list[str] = []
         prompt_priority: list[str] = []
         dm_priority: list[str] = []
@@ -915,7 +967,9 @@ class MessagingMixin:
             if not norm or norm in seen:
                 continue
             seen.add(norm)
-            if composer_first and _TESTID_COMPOSER_PRIORITY.search(norm):
+            if norm in _TESTID_EMBED_ORDER:
+                embed_priority.append(norm)
+            elif composer_first and _TESTID_COMPOSER_PRIORITY.search(norm):
                 composer_priority.append(norm)
             elif _TESTID_PROMPT_PRIORITY.search(norm):
                 prompt_priority.append(norm)
@@ -923,7 +977,8 @@ class MessagingMixin:
                 dm_priority.append(norm)
             else:
                 other.append(norm)
-        return (composer_priority + prompt_priority + dm_priority + other)[:limit]
+        embed_priority.sort(key=_TESTID_EMBED_ORDER.__getitem__)
+        return (embed_priority + composer_priority + prompt_priority + dm_priority + other)[:limit]
 
     async def _allowlisted_controls(self, root: Any, limit: int = 8) -> list[str]:
         """Collect normalized ARIA role:label pairs matching the UI-label allowlist only."""
@@ -1037,6 +1092,104 @@ class MessagingMixin:
             raise BrowserActionError(reason)
         return visible[0]
 
+    @contextmanager
+    def _embed_recovery_scope(self):
+        existing = getattr(self, "_embed_recovery_state", None)
+        if existing is not None:
+            yield existing
+            return
+        state: dict[str, Any] = {"recoveries": 0, "recovery": None}
+        self._embed_recovery_state = state
+        try:
+            yield state
+        finally:
+            self._last_embed_recoveries = state["recoveries"]
+            self._last_embed_recovery = state["recovery"]
+            self._embed_recovery_state = None
+
+    async def _embed_error_text(self, error_el: Any) -> str | None:
+        try:
+            if await error_el.locator(f"{_ENTRIES}, {_CONVERSATION_ROWS}, {_REQUEST_ROWS}").count():
+                return None
+            raw = await error_el.inner_text()
+        except Exception:
+            return None
+        return _fmt_embed_error(raw)
+
+    async def _reload_chat_page(self) -> None:
+        if hasattr(self, "_reusable_navigation"):
+            self._reusable_navigation = None
+        if hasattr(self.page, "reload"):
+            response = await self.page.reload(wait_until="domcontentloaded", timeout=30_000)
+            if response is not None and getattr(response, "status", None) == 429:
+                raise BrowserBlocked("rate_limited")
+            if response is not None and getattr(response, "status", None) in (401, 403):
+                raise BrowserBlocked("login_required" if response.status == 401 else "challenge")
+            parsed = urlsplit(self.page.url)
+            if parsed.scheme != "https" or (parsed.hostname or "").lower() not in _HOSTS:
+                raise BrowserBlocked("external_redirect")
+        else:
+            await self.navigate(self.page.url)
+        await self._messaging_blocked()
+
+    async def _recover_chat_embed_error(
+        self,
+        local_state: dict[str, Any],
+        *,
+        max_recoveries: int = 2,
+    ) -> bool:
+        """Detect X's chat embed load error, recover at most twice, or raise chat_unavailable."""
+        errors = await self._visible(self.page.locator(_CHAT_EMBED_LOAD_ERROR))
+        if not errors:
+            return False
+        error_el = errors[0]
+        state = getattr(self, "_embed_recovery_state", None)
+        if state is None:
+            state = local_state
+        if state["recoveries"] >= max_recoveries:
+            embed_error = await self._embed_error_text(error_el)
+            raise BrowserActionError(
+                "chat_unavailable",
+                detail=await self._dom_detail(
+                    "chat_embed_load_error",
+                    max_len=800,
+                    recoveries=state["recoveries"],
+                    recovery=state["recovery"],
+                    embed_error=embed_error,
+                ),
+            )
+        retry_button = None
+        for candidate in await self._visible(error_el.locator('button, [role="button"]')):
+            if await candidate.is_enabled() and await candidate.get_attribute("aria-disabled") != "true":
+                retry_button = candidate
+                break
+        recovered_via = None
+        if retry_button is not None:
+            click_method, _, _ = await self._prepare_chrome_safe_click(
+                retry_button, timeout_ms=self.messaging_confirmation_timeout_ms,
+            )
+            if click_method is not None:
+                await self._execute_chrome_safe_click(retry_button, click_method)
+                recovered_via = "button"
+        if recovered_via is None:
+            await self._reload_chat_page()
+            recovered_via = "reload"
+        state["recoveries"] += 1
+        state["recovery"] = recovered_via
+        self._last_embed_recoveries = state["recoveries"]
+        self._last_embed_recovery = recovered_via
+        timeout_s = max(0.0, self.messaging_timeout_ms / 1000)
+        settle_s = 0.0 if timeout_s == 0 else min(1.5, max(0.15, timeout_s / 6))
+        if settle_s > 0:
+            settle_deadline = asyncio.get_running_loop().time() + settle_s
+            while asyncio.get_running_loop().time() < settle_deadline:
+                await self._messaging_blocked()
+                if not await self._visible(self.page.locator(_CHAT_EMBED_LOAD_ERROR)):
+                    break
+                await asyncio.sleep(0.05)
+        await self._messaging_blocked()
+        return True
+
     async def _wait_one(
         self,
         locator: Any,
@@ -1046,13 +1199,18 @@ class MessagingMixin:
         root: Any = None,
         expected: Any = None,
         expected_handle: Any = None,
+        recover_embed: bool = True,
     ) -> Any:
+        recovery_state: dict[str, Any] = {"recoveries": 0, "recovery": None}
         deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
         while True:
             await self._messaging_blocked()
             visible = await self._visible(locator)
             if len(visible) == 1:
                 return visible[0]
+            if recover_embed and len(visible) == 0 and await self._recover_chat_embed_error(recovery_state):
+                deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
+                continue
             if len(visible) > 1 or asyncio.get_running_loop().time() >= deadline:
                 if reason in ("unsupported_dom", "conversation_mismatch"):
                     raise await self._dom_error(
@@ -1065,10 +1223,18 @@ class MessagingMixin:
 
     async def _messaging_blocked(self) -> None:
         await self.check_blocked()
-        if await self._visible(self.page.locator(_PIN_INPUT)):
+        if (
+            await self._visible(self.page.locator(_PIN_INPUT))
+            or await self._visible(self.page.locator(_PIN_SEGMENT))
+            or (
+                self._on_passcode_recovery()
+                and await self._visible(self.page.get_by_text(_PASSCODE_PROMPT, exact=True))
+            )
+        ):
             raise BrowserBlocked("pin_required")
 
     async def _wait_messaging_view(self, conversation: bool = False) -> None:
+        recovery_state: dict[str, Any] = {"recoveries": 0, "recovery": None}
         deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
         while True:
             await self._messaging_blocked()
@@ -1078,6 +1244,9 @@ class MessagingMixin:
             empty = _EMPTY_CONVERSATION if conversation else _EMPTY_INBOX
             if await self._visible(self.page.get_by_text(empty, exact=True)):
                 return
+            if await self._recover_chat_embed_error(recovery_state):
+                deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
+                continue
             if asyncio.get_running_loop().time() >= deadline:
                 check = "wait_conversation_view_timeout" if conversation else "wait_inbox_view_timeout"
                 raise await self._dom_error("unsupported_dom", check)
@@ -1134,11 +1303,15 @@ class MessagingMixin:
         self, predicate: Any, *, check: str = "wait_inbox_condition_timeout",
         expected: Any = None, root: Any = None,
     ) -> None:
+        recovery_state: dict[str, Any] = {"recoveries": 0, "recovery": None}
         deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
         while True:
             await self._messaging_blocked()
             if await predicate():
                 return
+            if await self._recover_chat_embed_error(recovery_state):
+                deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
+                continue
             if asyncio.get_running_loop().time() >= deadline:
                 raise await self._dom_error("unsupported_dom", check, root=root, expected=expected)
             await asyncio.sleep(0.1)
@@ -1378,18 +1551,19 @@ class MessagingMixin:
         """Return currently visible conversation summaries, without scrolling."""
         limit = _limit(limit)
         _inbox_options(inbox_filter, unread_first, folder)
-        scope, selector, native_filter, route = await self._prepare_inbox_view(folder, inbox_filter)
-        await self._verify_inbox_view(route, folder, native_filter)
-        rows, scan_truncated = await self._inbox_snapshot(scope, row_selector=selector, folder=folder)
-        if native_filter == "unread":
-            for row in rows:
-                row["unread"] = None if row["unread"] is False else True
-                row["unread_source"] = "native_unread_selection" if row["unread"] is True else "conflicting_evidence"
-        await self._verify_inbox_view(route, folder, native_filter)
-        return {**self._select_inbox(rows, limit, inbox_filter, unread_first, scan_truncated),
-                "folder": folder, "folder_provenance": "observed_route_and_scoped_dom" if folder != "inbox" else "visible_inbox",
-                "native_filter": native_filter,
-                "filter_application": "native_unread_selection" if native_filter == "unread" else "visible_row_evidence"}
+        with self._embed_recovery_scope():
+            scope, selector, native_filter, route = await self._prepare_inbox_view(folder, inbox_filter)
+            await self._verify_inbox_view(route, folder, native_filter)
+            rows, scan_truncated = await self._inbox_snapshot(scope, row_selector=selector, folder=folder)
+            if native_filter == "unread":
+                for row in rows:
+                    row["unread"] = None if row["unread"] is False else True
+                    row["unread_source"] = "native_unread_selection" if row["unread"] is True else "conflicting_evidence"
+            await self._verify_inbox_view(route, folder, native_filter)
+            return {**self._select_inbox(rows, limit, inbox_filter, unread_first, scan_truncated),
+                    "folder": folder, "folder_provenance": "observed_route_and_scoped_dom" if folder != "inbox" else "visible_inbox",
+                    "native_filter": native_filter,
+                    "filter_application": "native_unread_selection" if native_filter == "unread" else "visible_row_evidence"}
 
     @_safe_dom_errors("read_failed")
     async def search_conversations(self, query: str, limit: int = 20, *, inbox_filter: str = "all",
@@ -1399,21 +1573,22 @@ class MessagingMixin:
         _inbox_options(inbox_filter, unread_first, folder)
         if not isinstance(query, str) or not query.strip() or len(query) > 200:
             raise ValueError("query must contain between 1 and 200 characters.")
-        scope, selector, native_filter, route = await self._prepare_inbox_view(folder, inbox_filter)
-        await self._verify_inbox_view(route, folder, native_filter)
-        rendered, scan_truncated = await self._inbox_snapshot(scope, row_selector=selector, folder=folder)
-        if native_filter == "unread":
-            for row in rendered:
-                row["unread"] = None if row["unread"] is False else True
-                row["unread_source"] = "native_unread_selection" if row["unread"] is True else "conflicting_evidence"
-        rows = [row for row in rendered if query.strip().casefold() in row["visible_text"].casefold()]
-        result = self._select_inbox(rows, limit, inbox_filter, unread_first, scan_truncated)
-        await self._verify_inbox_view(route, folder, native_filter)
-        return {**result, "query": query, "search_scope": "visible_conversation_summaries",
-                "scanned_count": len(rendered), "query_matching_count": len(rows), "folder": folder,
-                "folder_provenance": "observed_route_and_scoped_dom" if folder != "inbox" else "visible_inbox",
-                "native_filter": native_filter,
-                "filter_application": "native_unread_selection" if native_filter == "unread" else "visible_row_evidence"}
+        with self._embed_recovery_scope():
+            scope, selector, native_filter, route = await self._prepare_inbox_view(folder, inbox_filter)
+            await self._verify_inbox_view(route, folder, native_filter)
+            rendered, scan_truncated = await self._inbox_snapshot(scope, row_selector=selector, folder=folder)
+            if native_filter == "unread":
+                for row in rendered:
+                    row["unread"] = None if row["unread"] is False else True
+                    row["unread_source"] = "native_unread_selection" if row["unread"] is True else "conflicting_evidence"
+            rows = [row for row in rendered if query.strip().casefold() in row["visible_text"].casefold()]
+            result = self._select_inbox(rows, limit, inbox_filter, unread_first, scan_truncated)
+            await self._verify_inbox_view(route, folder, native_filter)
+            return {**result, "query": query, "search_scope": "visible_conversation_summaries",
+                    "scanned_count": len(rendered), "query_matching_count": len(rows), "folder": folder,
+                    "folder_provenance": "observed_route_and_scoped_dom" if folder != "inbox" else "visible_inbox",
+                    "native_filter": native_filter,
+                    "filter_application": "native_unread_selection" if native_filter == "unread" else "visible_row_evidence"}
 
     async def _conversation_scope(self) -> Any:
         roots = await self._visible(self.page.locator(_CONVERSATION))
@@ -1477,6 +1652,7 @@ class MessagingMixin:
         old_profiles = {_profile_handle(href) for header in previous["headers"] for href in header[1]} if previous else set()
         old_profiles.discard(None)
         last: dict[str, Any] = {"url_matched": False, "snapshot": False}
+        recovery_state: dict[str, Any] = {"recoveries": 0, "recovery": None}
         while True:
             await self._messaging_blocked()
             if self.page.url.rstrip("/") == url:
@@ -1521,6 +1697,9 @@ class MessagingMixin:
                     last = {"url_matched": True, "snapshot": False}
             else:
                 last = {"url_matched": False, "snapshot": False}
+            if await self._recover_chat_embed_error(recovery_state):
+                deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
+                continue
             if asyncio.get_running_loop().time() >= deadline:
                 raise await self._dom_error("conversation_mismatch", "conversation_transition_timeout", expected=url, **last)
             await asyncio.sleep(0.1)
@@ -1867,51 +2046,57 @@ class MessagingMixin:
         """
         limit = _limit(limit)
         _message_cursor(before_message_id)
-        scope, url, resolved_id = await self._open_conversation(conversation_id)
-        deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
-        while True:
-            await self._messaging_blocked()
-            messages, dom_count = await self._read_message_window(scope)
-            if messages or await self._visible(scope.get_by_text(_EMPTY_CONVERSATION, exact=True)):
-                break
-            if asyncio.get_running_loop().time() >= deadline:
-                raise await self._dom_error("unsupported_dom", "get_conversation_wait_messages_timeout", root=scope, expected=url, expected_id=resolved_id, dom_count=dom_count)
-            await asyncio.sleep(0.1)
-        actual_url, actual_id = conversation_url(self.page.url)
-        if actual_url != url or actual_id != resolved_id:
-            raise await self._dom_error("conversation_mismatch", "get_conversation_route_changed_after_messages", root=scope, expected=url, expected_id=resolved_id, actual_id=actual_id)
-        snapshot_count = len(messages)
-        if before_message_id is not None:
-            positions = [i for i, row in enumerate(messages) if row["message_id"] == before_message_id]
-            if len(positions) != 1:
-                raise ValueError("before_message_id is absent or ambiguous in the current visible window.")
-            messages = messages[:positions[0]]
-        selected = messages[-limit:]
-        cursor = selected[0]["message_id"] if selected and len(messages) > limit else None
-        try:
-            participants = sorted(await self._participant_handles(scope))
-        except BrowserActionError as exc:
-            if exc.reason != "recipient_unverified":
-                raise
-            participants = []
-        reply_state = await self._conversation_reply_state(scope)
-        if self.page.url.rstrip("/") != url:
-            raise await self._dom_error("conversation_mismatch", "get_conversation_route_changed_after_reply_state", root=scope, expected=url, expected_id=resolved_id, participants=participants or "none")
-        return {
-            "conversation_id": resolved_id, "url": url, "messages": selected,
-            "count": len(selected), "limit": limit,
-            "partial": True, "pagination": "visible_only", "source": "browser_dom",
-            "history_coverage": "visible_only", "ordering": "dom", "observed_at": _observed_at(),
-            "snapshot_count": snapshot_count, "scan_limit": 200, "scan_truncated": dom_count > 200,
-            "truncated": dom_count > 200 or len(messages) > limit,
-            "before_message_id": before_message_id, "next_before_message_id": cursor,
-            "message_id_scope": "bounded_visible_snapshot",
-            "participants": participants, "participants_verified": bool(participants),
-            "missing_message_id_count": sum(row["message_id"] is None for row in selected),
-            "unknown_direction_count": sum(row["direction"] == "unknown" for row in selected),
-            "empty": not selected, "empty_scope": "current_visible_window",
-            **reply_state,
-        }
+        with self._embed_recovery_scope() as recovery_state:
+            scope, url, resolved_id = await self._open_conversation(conversation_id)
+            deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
+            while True:
+                await self._messaging_blocked()
+                messages, dom_count = await self._read_message_window(scope)
+                if messages or await self._visible(scope.get_by_text(_EMPTY_CONVERSATION, exact=True)):
+                    break
+                if await self._recover_chat_embed_error(recovery_state):
+                    await self._wait_messaging_view(conversation=True)
+                    scope = await self._conversation_scope()
+                    deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
+                    continue
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise await self._dom_error("unsupported_dom", "get_conversation_wait_messages_timeout", root=scope, expected=url, expected_id=resolved_id, dom_count=dom_count)
+                await asyncio.sleep(0.1)
+            actual_url, actual_id = conversation_url(self.page.url)
+            if actual_url != url or actual_id != resolved_id:
+                raise await self._dom_error("conversation_mismatch", "get_conversation_route_changed_after_messages", root=scope, expected=url, expected_id=resolved_id, actual_id=actual_id)
+            snapshot_count = len(messages)
+            if before_message_id is not None:
+                positions = [i for i, row in enumerate(messages) if row["message_id"] == before_message_id]
+                if len(positions) != 1:
+                    raise ValueError("before_message_id is absent or ambiguous in the current visible window.")
+                messages = messages[:positions[0]]
+            selected = messages[-limit:]
+            cursor = selected[0]["message_id"] if selected and len(messages) > limit else None
+            try:
+                participants = sorted(await self._participant_handles(scope))
+            except BrowserActionError as exc:
+                if exc.reason != "recipient_unverified":
+                    raise
+                participants = []
+            reply_state = await self._conversation_reply_state(scope)
+            if self.page.url.rstrip("/") != url:
+                raise await self._dom_error("conversation_mismatch", "get_conversation_route_changed_after_reply_state", root=scope, expected=url, expected_id=resolved_id, participants=participants or "none")
+            return {
+                "conversation_id": resolved_id, "url": url, "messages": selected,
+                "count": len(selected), "limit": limit,
+                "partial": True, "pagination": "visible_only", "source": "browser_dom",
+                "history_coverage": "visible_only", "ordering": "dom", "observed_at": _observed_at(),
+                "snapshot_count": snapshot_count, "scan_limit": 200, "scan_truncated": dom_count > 200,
+                "truncated": dom_count > 200 or len(messages) > limit,
+                "before_message_id": before_message_id, "next_before_message_id": cursor,
+                "message_id_scope": "bounded_visible_snapshot",
+                "participants": participants, "participants_verified": bool(participants),
+                "missing_message_id_count": sum(row["message_id"] is None for row in selected),
+                "unknown_direction_count": sum(row["direction"] == "unknown" for row in selected),
+                "empty": not selected, "empty_scope": "current_visible_window",
+                **reply_state,
+            }
 
     async def _conversation_reply_state(self, scope: Any) -> dict[str, Any]:
         """Report observed request/composer state without accepting a request."""
@@ -2365,10 +2550,11 @@ class MessagingMixin:
         click_method = None
         trial_diag: dict[str, Any] = {}
         try:
-            if handle_match:
-                scope = await self._new_conversation(handle_match.group(1))
-            else:
-                scope, _, _ = await self._open_conversation(recipient)
+            with self._embed_recovery_scope():
+                if handle_match:
+                    scope = await self._new_conversation(handle_match.group(1))
+                else:
+                    scope, _, _ = await self._open_conversation(recipient)
             await self._messaging_blocked()
             send_url, _ = conversation_url(self.page.url)
             stage = "composer"
@@ -2407,7 +2593,8 @@ class MessagingMixin:
             stage = "click"
             if send is None:
                 send = await self._wait_one(
-                    scope.locator(_SEND), check="send_message_wait_send_button", root=scope, expected=send_url
+                    scope.locator(_SEND), check="send_message_wait_send_button", root=scope, expected=send_url,
+                    recover_embed=False,
                 )
             if not await send.is_enabled():
                 raise BrowserActionError("send_disabled")

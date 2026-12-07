@@ -805,3 +805,45 @@ async def test_failure_after_composer_fill_never_raises_acceptance_required():
     assert exc.value.reason != "acceptance_required"
     assert browser.field.value == "typed before failure"
     assert browser.send.clicked == 0
+
+
+@pytest.mark.asyncio
+async def test_embed_error_sanitization_and_embed_testid_priority():
+    from xuse.browser.messaging import _fmt_embed_error, _format_detail
+
+    assert _fmt_embed_error("  Something\nwent\twrong.\r\n\x00\x07\x1b\x7f\x85  Try   again! ") == (
+        "Something went wrong. Try again!"
+    )
+    long_text = "Chat failed: " + ("x" * 200)
+    truncated = _fmt_embed_error(long_text)
+    assert len(truncated) == 120
+    assert truncated == long_text[:120]
+    assert _fmt_embed_error("\x00\x1b \n\t ") is None
+    assert _fmt_embed_error(123) is None
+
+    detail = _format_detail(
+        "chat_embed_load_error",
+        url="https://x.com/i/chat",
+        recoveries=2,
+        recovery="reload",
+        embed_error="Unable\tto\x00load\nchat\x1b " + ("z" * 150),
+    )
+    assert "check=chat_embed_load_error" in detail
+    assert "recoveries=2" in detail
+    assert "recovery=reload" in detail
+    assert "embed_error=Unable toload chat " in detail
+    embed_val = detail.split("embed_error=", 1)[1]
+    assert len(embed_val) == 120
+    assert all(ord(ch) >= 32 and ord(ch) != 127 for ch in embed_val)
+    assert "recovery=" not in _format_detail("chat_embed_load_error", recovery="invalid")
+
+    many = [Node(attrs={"data-testid": f"AppTabBar_Item_{i}"}) for i in range(20)]
+    many.extend([
+        Node(attrs={"data-testid": "xchatEmbedOverlays"}),
+        Node(attrs={"data-testid": "xchatEmbedRoute"}),
+        Node(attrs={"data-testid": "xchatEmbedLoadError"}),
+    ])
+    page = Page(children={"[data-testid]": many})
+    browser = Browser(page)
+    ordered = await browser._root_testids(limit=12)
+    assert ordered[:3] == ["xchatEmbedLoadError", "xchatEmbedRoute", "xchatEmbedOverlays"]

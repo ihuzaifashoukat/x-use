@@ -28,6 +28,13 @@ project follows [semantic versioning](https://semver.org/). See
   `accept_request` scrolls the button into view and falls back to a verified
   DOM click when intercepted only by `BottomBar` or known non-interactive
   overlays, in case a desktop viewport is preferred in a follow-up.
+- Chat embed waits (`_wait_messaging_view`, `_open_inbox`, conversation open
+  and folder switches) now detect X's `xchatEmbedLoadError` instead of waiting
+  out the 60 s timeout, attempt at most two recoveries per call (clicking a
+  visible button inside the error element with chrome-safe fallback, or
+  reloading the page, raising `pin_required` if reload drops the unlocked
+  state), and return `chat_unavailable` with sanitized `embed_error` text
+  (<=120 chars from the error element only) when the error persists.
 
 ## [3.3.0] - 2026-11-16
 

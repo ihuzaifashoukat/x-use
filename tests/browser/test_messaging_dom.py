@@ -73,6 +73,8 @@ class FixtureApp:
         self.requests.append((parsed.hostname, parsed.path, request.resource_type))
         if parsed.hostname == "x.com" and request.resource_type == "document" and parsed.path in self.documents:
             document = self.documents[parsed.path]
+            if callable(document):
+                document = document()
             if isinstance(document, tuple):
                 status, headers, body = document
                 await route.fulfill(status=status, headers=headers, body=body)
