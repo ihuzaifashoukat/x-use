@@ -44,6 +44,7 @@ class Node:
         self.value = ""
         self.clicked = 0
         self.fill_error = False
+        self.fill_calls = []
 
     def locator(self, selector):
         found = []
@@ -99,6 +100,7 @@ class Node:
         return "textarea"
 
     async def fill(self, value):
+        self.fill_calls.append(value)
         if self.fill_error:
             raise RuntimeError(f"Call log: fill({value!r})")
         self.value = value
@@ -307,14 +309,25 @@ async def test_disabled_send_never_clicks():
 
 
 @pytest.mark.asyncio
-async def test_existing_human_draft_is_preserved():
-    browser = SendBrowser([], [])
-    browser.field.value = "human draft"
-    with pytest.raises(BrowserActionError) as exc:
-        await browser.send_message("10-20", "hello")
-    assert exc.value.reason == "composer_not_empty"
-    assert browser.field.value == "human draft"
-    assert browser.send.clicked == 0
+async def test_restored_identical_draft_is_reused_without_retyping():
+    browser = SendBrowser([], [message(message_id="new")])
+    browser.field.value = "hello"
+    result = await browser.send_message("10-20", "hello")
+    assert result["status"] == "confirmed"
+    assert result["reused_draft"] is True
+    assert browser.field.fill_calls == []
+    assert browser.send.clicked == 1
+
+
+@pytest.mark.asyncio
+async def test_different_prefilled_draft_is_cleared_before_typing():
+    browser = SendBrowser([], [message(message_id="new")])
+    browser.field.value = "stale draft"
+    result = await browser.send_message("10-20", "hello")
+    assert result["status"] == "confirmed"
+    assert "reused_draft" not in result
+    assert browser.field.fill_calls == ["", "hello"]
+    assert browser.send.clicked == 1
 
 
 @pytest.mark.asyncio
@@ -325,6 +338,10 @@ async def test_send_playwright_call_log_does_not_expose_private_message():
         await browser.send_message("10-20", "private message")
     assert exc.value.reason == "outcome_unknown"
     assert "private message" not in str(exc.value)
+    assert "private message" not in exc.value.detail
+    assert "check=send_message_type_error" in exc.value.detail
+    assert "stage=type" in exc.value.detail
+    assert "error_type=RuntimeError" in exc.value.detail
     assert exc.value.__suppress_context__ is True
     assert browser.send.clicked == 0
 
@@ -752,18 +769,24 @@ def test_format_detail_enforces_allowlist_and_drops_text_and_display_names():
     assert _classify_click_error(err) == ("intercepted", "dm-file-drop-overlay")
     assert _classify_click_error(RuntimeError("element is not stable")) == ("not_stable", None)
     click_detail = _format_detail(
-        "accept_request_click_error",
+        "send_message_click_error",
+        stage="click",
+        error_type="Error",
         click_blocker="intercepted",
         click_method="dom",
         intercept_testid="BottomBar",
         hit_tag="div",
         in_viewport=True,
     )
+    assert "stage=click" in click_detail
+    assert "error_type=Error" in click_detail
     assert "click_blocker=intercepted" in click_detail
     assert "click_method=dom" in click_detail
     assert "intercept_testid=BottomBar" in click_detail
     assert "hit_tag=div" in click_detail
     assert "in_viewport=True" in click_detail
+    for send_stage in ("open", "composer", "type", "click", "observe"):
+        assert f"stage={send_stage}" in _format_detail("send_stage_check", stage=send_stage)
 
 
 @pytest.mark.asyncio

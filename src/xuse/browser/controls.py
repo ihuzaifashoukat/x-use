@@ -11,89 +11,15 @@ from .errors import BrowserActionError, BrowserBlocked
 from .messaging import (
     _CONVERSATION,
     _HEADER,
+    _KNOWN_CHROME_OBSTRUCTIONS,
+    _KNOWN_NON_INTERACTIVE_OVERLAYS,
     _REQUEST_PROMPT,
+    _classify_click_error,
+    _hit_test_element,
     _normalize_testid,
     _safe_dom_errors as safe,
     conversation_url,
 )
-
-# Non-interactive drop/overlay layers observed covering the chat panel on X.
-_KNOWN_NON_INTERACTIVE_OVERLAYS = frozenset({
-    'dm-file-drop-overlay',
-    'xchatEmbedOverlays',
-})
-# Persistent page chrome outside the conversation panel that can overlap the
-# request prompt at the bottom of narrow/mobile viewports.
-_KNOWN_CHROME_OBSTRUCTIONS = frozenset({
-    'BottomBar',
-    'bottomBar',
-})
-_INTERCEPT_TESTID_RE = re.compile(r'data-testid="([^"]{1,120})"')
-
-
-def _classify_click_error(exc):
-    """Extract only an allowlisted blocker class and optional normalized testid."""
-    text = str(exc) or ''
-    if 'intercepts pointer events' in text:
-        intercept_testid = None
-        for line in text.splitlines():
-            if 'intercepts pointer events' in line:
-                match = _INTERCEPT_TESTID_RE.search(line)
-                if match:
-                    intercept_testid = _normalize_testid(match.group(1))
-                break
-        return 'intercepted', intercept_testid
-    if 'element is not stable' in text:
-        return 'not_stable', None
-    if 'outside of the viewport' in text:
-        return 'outside_viewport', None
-    if 'element is not visible' in text:
-        return 'not_visible', None
-    if 'element is not enabled' in text:
-        return 'not_enabled', None
-    return 'other', None
-
-
-async def _hit_test_element(locator):
-    """Inspect the topmost element at the locator's center (piercing open shadow DOM)."""
-    try:
-        info = await locator.evaluate(
-            """el => {
-              const rect = el.getBoundingClientRect();
-              const x = rect.left + rect.width / 2;
-              const y = rect.top + rect.height / 2;
-              const inViewport = rect.width > 0 && rect.height > 0 &&
-                x >= 0 && y >= 0 && x <= window.innerWidth && y <= window.innerHeight;
-              let hit = document.elementFromPoint(x, y);
-              while (hit && hit.shadowRoot && typeof hit.shadowRoot.elementFromPoint === 'function') {
-                const inner = hit.shadowRoot.elementFromPoint(x, y);
-                if (!inner || inner === hit) break;
-                hit = inner;
-              }
-              const insideButton = !!(hit && (hit === el || el.contains(hit)));
-              const chromeNode = hit ? hit.closest?.('[data-testid="BottomBar"], [data-testid="bottomBar"]') : null;
-              const tidNode = hit ? (hit.hasAttribute('data-testid') ? hit : hit.closest?.('[data-testid]')) : null;
-              const hitTestid = chromeNode ? chromeNode.getAttribute('data-testid') : (tidNode ? tidNode.getAttribute('data-testid') : null);
-              const hitTag = hit ? hit.tagName.toLowerCase() : null;
-              const hitInDialogOrMenu = !!(hit && hit.closest?.('[role="dialog"], [role="alertdialog"], [role="menu"]'));
-              const hitInConversation = !!(hit && hit.closest?.(
-                '[data-testid="dm-conversation-panel"], [data-testid="DMConversationView"], [data-testid="chatConversation"]'
-              ));
-              const hitInteractive = !!(hit && !insideButton && hit.closest?.(
-                'button, a[href], input, textarea, select, [role="button"], [role="dialog"], [role="alertdialog"], [role="menu"]'
-              ));
-              return { in_viewport: inViewport, inside_button: insideButton,
-                       hit_testid: hitTestid, hit_tag: hitTag,
-                       hit_in_chrome: !!(chromeNode && !hitInConversation && !hitInDialogOrMenu),
-                       hit_interactive: hitInteractive };
-            }"""
-        )
-        if isinstance(info, dict):
-            info['hit_testid'] = _normalize_testid(info.get('hit_testid'))
-            return info
-    except Exception:
-        pass
-    return {}
 
 
 class ControlsMixin:
@@ -206,60 +132,20 @@ class ControlsMixin:
                 expected_id=resolved, stage='pre_click', error_type=type(exc).__name__,
             )) from None
 
-        trial_timeout_ms = max(500, min(2500, self.action_confirmation_timeout_ms))
-        click_method = 'native'
-        trial_diag = {}
-        try:
-            await button.evaluate("el => el.scrollIntoView({block: 'center', inline: 'nearest'})")
-        except Exception:
-            if hasattr(button, 'scroll_into_view_if_needed'):
-                try:
-                    await button.scroll_into_view_if_needed(timeout=trial_timeout_ms)
-                except Exception:
-                    pass
-        try:
-            await button.click(trial=True, timeout=trial_timeout_ms)
-        except Exception as trial_exc:
-            blocker, err_testid = _classify_click_error(trial_exc)
-            hit = await _hit_test_element(button)
-            intercept_testid = hit.get('hit_testid') if hit.get('hit_in_chrome') else (err_testid or hit.get('hit_testid'))
-            trial_diag = {
-                'click_blocker': blocker,
-                'intercept_testid': intercept_testid,
-                'hit_tag': hit.get('hit_tag'),
-                'in_viewport': hit.get('in_viewport'),
-            }
-            known_overlay = (
-                intercept_testid in _KNOWN_NON_INTERACTIVE_OVERLAYS
-                and hit.get('hit_interactive') is False
-            )
-            known_chrome = (
-                intercept_testid in _KNOWN_CHROME_OBSTRUCTIONS
-                and hit.get('hit_in_chrome') is True
-            )
-            can_dom_click = (
-                blocker == 'intercepted'
-                and (known_overlay or known_chrome)
-                and not await self._visible(self.page.locator('[role="dialog"], [role="alertdialog"], [role="menu"]'))
-                and await button.is_visible()
-                and await button.is_enabled()
-                and await button.get_attribute('aria-disabled') != 'true'
-            )
-            if not can_dom_click:
-                raise BrowserActionError('outcome_unknown', detail=await self._accept_detail(
-                    'accept_request_click_error', scope=scope, expected=url,
-                    expected_id=resolved, stage='click', error_type=type(trial_exc).__name__,
-                    **trial_diag,
-                )) from None
-            click_method = 'dom'
+        click_method, trial_diag, trial_exc = await self._prepare_chrome_safe_click(
+            button, timeout_ms=self.action_confirmation_timeout_ms,
+        )
+        if click_method is None:
+            raise BrowserActionError('outcome_unknown', detail=await self._accept_detail(
+                'accept_request_click_error', scope=scope, expected=url,
+                expected_id=resolved, stage='click', error_type=type(trial_exc).__name__,
+                **trial_diag,
+            )) from None
 
         try:
             await self._conversation_guard(scope, url, participants)
             self._before_write()
-            if click_method == 'dom':
-                await button.evaluate('el => el.click()')
-            else:
-                await button.click()
+            await self._execute_chrome_safe_click(button, click_method)
         except (BrowserActionError, BrowserBlocked, ValueError):
             raise
         except Exception as exc:

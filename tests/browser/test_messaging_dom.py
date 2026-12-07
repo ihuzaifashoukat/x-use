@@ -365,14 +365,26 @@ async def test_native_existing_duplicate_plus_new_identical_stable_id_confirms(a
     assert result["success"] and result["message_id"] == "new1"
 
 
-@pytest.mark.parametrize("draft,ambiguous", [("Human draft", False), ("", True)])
-async def test_native_human_draft_and_multiple_composers_never_send(app, draft, ambiguous):
-    app.document("/messages/10-20", conversation(draft=draft, duplicate_composer=ambiguous))
+async def test_native_multiple_composers_never_send(app):
+    app.document("/messages/10-20", conversation(draft="", duplicate_composer=True))
     await open_legacy_inbox(app)
     with pytest.raises(BrowserActionError) as exc:
         await app.adapter.send_message("10-20", "hello")
-    assert exc.value.reason == ("unsupported_dom" if ambiguous else "composer_not_empty")
+    assert exc.value.reason == "unsupported_dom"
+    assert "stage=composer" in exc.value.detail
     assert await app.clicks() == 0
+
+
+@pytest.mark.parametrize("draft,expect_reused", [("hello", True), ("Old draft", False)])
+async def test_native_prefilled_draft_reuses_exact_or_clears_before_typing(app, draft, expect_reused):
+    app.document("/messages/10-20", conversation(draft=draft))
+    await open_legacy_inbox(app)
+    result = await app.adapter.send_message("10-20", "hello")
+    assert result["success"] and result["message_id"] == "new1"
+    assert result.get("reused_draft", False) is expect_reused
+    assert await app.clicks() == 1
+    snapshot = await app.adapter._message_snapshot(await app.adapter._conversation_scope())
+    assert snapshot[-1]["text"] == "hello"
 
 
 async def test_native_delayed_confirmation_waits_for_settled_status(app):

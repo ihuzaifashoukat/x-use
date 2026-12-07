@@ -26,7 +26,7 @@ _MSG_SENT = "55555555-5555-4555-8555-555555555555"
 
 def request_spa_document(*, has_other=True, duplicate_request=False, selection="all",
                          accept_mode="promote", overlay=None, accept_disabled=False,
-                         bottom_bar=False, extra_dialog=False):
+                         bottom_bar=False, extra_dialog=False, draft=""):
     """Contract fixture for shadow-DOM /i/chat with inbox, requests, optional other, and conversation panel."""
     config = json.dumps({
         "hasOther": has_other,
@@ -41,7 +41,7 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
         "threads": {
             "10-20": {
                 "folder": "inbox", "handle": "alice", "preview": "Alice\nMain inbox note",
-                "unread": False, "pending": False,
+                "unread": False, "pending": False, "draft": draft,
                 "messages": [{"id": _MSG_INBOX, "text": "Main inbox note", "status": "sent"}],
             },
             "10-50": {
@@ -190,7 +190,10 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
             };
             prompt.append(accept,delBtn,blkBtn,decoyBtn);content.append(prompt);
           }else{
+            const composerBox=document.createElement('div');composerBox.dataset.testid='dm-composer-container';
+            if(cfg.bottomBar){composerBox.style.cssText='position:fixed;left:0;right:0;bottom:0;height:80px;z-index:10;background:#fff;display:flex;align-items:center;';}
             const composer=document.createElement('textarea');composer.dataset.testid='dm-composer-textarea';
+            composer.value=t.draft||'';
             const controls=document.createElement('div');
             const drawControls=()=>{
               controls.replaceChildren();
@@ -202,7 +205,7 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
                   const id=sentCounter++===0?cfg.sentUuid:'66666666-6666-4666-8666-666666666666';
                   const msg={id,text,status:'pending'};t.messages.push(msg);
                   const created=makeRow(msg);historyBox.append(created.wrap);
-                  setTimeout(()=>{msg.status='sent';created.row.dataset.sendStatus='sent';composer.value='';drawControls();},20);
+                  setTimeout(()=>{msg.status='sent';created.row.dataset.sendStatus='sent';composer.value='';t.draft='';drawControls();},20);
                 };
                 controls.append(btn);
               }else{
@@ -210,8 +213,14 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
                 controls.append(voice);
               }
             };
-            composer.addEventListener('input',drawControls);drawControls();
-            content.append(composer,controls);
+            composer.addEventListener('input',()=>{
+              document.documentElement.dataset.composerInputs=String(Number(document.documentElement.dataset.composerInputs||0)+1);
+              t.draft=composer.value;
+              drawControls();
+            });
+            drawControls();
+            composerBox.append(composer,controls);
+            content.append(composerBox);
           }
           if(cfg.overlay==='unknown-interceptor'||cfg.overlay==='dialog-interceptor'){
             const blocker=document.createElement('div');
@@ -534,3 +543,102 @@ async def test_accept_request_dom_click_timeout_retains_trial_diagnostics(app):
     assert "click_blocker=intercepted" in detail
     assert "intercept_testid=dm-file-drop-overlay" in detail
     assert await app.page.locator("html").get_attribute("data-accept-clicks") == "1"
+
+
+async def test_send_message_clicks_past_bottom_bar_chrome_via_dom_click(app):
+    app.document("/i/chat", request_spa_document(bottom_bar=True))
+    await app.page.goto("https://x.com/i/chat")
+    result = await app.adapter.send_message("10-20", "Reply past bottom bar")
+    assert result["success"] is True
+    assert result["status"] == "confirmed"
+    assert result["message_id"] == _MSG_SENT
+    assert result["click_method"] == "dom"
+    assert result["intercept_testid"] == "BottomBar"
+    assert await app.clicks() == 1
+    assert await app.page.locator('[data-testid="dm-composer-textarea"]').input_value() == ""
+    convo = await app.adapter.get_conversation("10-20")
+    assert convo["messages"][-1]["text"] == "Reply past bottom bar"
+
+
+async def test_send_message_bottom_bar_with_dialog_fails_closed_with_send_diagnostics(app):
+    app.document("/i/chat", request_spa_document(bottom_bar=True, extra_dialog=True))
+    await app.page.goto("https://x.com/i/chat")
+    secret_text = "Private message text must never appear in diagnostics"
+    with pytest.raises(BrowserActionError) as exc:
+        await app.adapter.send_message("10-20", secret_text)
+    assert exc.value.reason == "outcome_unknown"
+    detail = exc.value.detail
+    assert "check=send_message_click_error" in detail
+    assert "stage=click" in detail
+    assert "url=https://x.com/i/chat/10-20" in detail
+    assert "request_folder=none" in detail
+    assert "click_blocker=intercepted" in detail
+    assert "intercept_testid=BottomBar" in detail
+    assert "in_viewport=True" in detail
+    assert "dialog_count=1" in detail
+    assert "testids=dm-composer-container,dm-composer-textarea,dm-composer-send-button" in detail
+    assert secret_text not in detail
+    assert await app.clicks() == 0
+
+
+async def test_send_message_unknown_interceptor_fails_closed_with_send_diagnostics(app):
+    app.document("/i/chat", request_spa_document(overlay="unknown-interceptor"))
+    await app.page.goto("https://x.com/i/chat")
+    secret_text = "Do not leak send text"
+    with pytest.raises(BrowserActionError) as exc:
+        await app.adapter.send_message("10-20", secret_text)
+    assert exc.value.reason == "outcome_unknown"
+    detail = exc.value.detail
+    assert "check=send_message_click_error" in detail
+    assert "stage=click" in detail
+    assert "click_blocker=intercepted" in detail
+    assert "intercept_testid=unknown-interceptor" in detail
+    assert "testids=dm-composer-container,dm-composer-textarea,dm-composer-send-button" in detail
+    assert secret_text not in detail
+    assert await app.clicks() == 0
+
+
+async def test_send_message_reuses_exact_restored_draft_without_retyping_past_bottom_bar(app):
+    draft = "Hey bro, sorry for the late reply"
+    app.document("/i/chat", request_spa_document(bottom_bar=True, draft=draft))
+    await app.page.goto("https://x.com/i/chat")
+    result = await app.adapter.send_message("10-20", draft)
+    assert result["success"] is True
+    assert result["reused_draft"] is True
+    assert result["click_method"] == "dom"
+    assert result["intercept_testid"] == "BottomBar"
+    assert await app.page.locator("html").get_attribute("data-composer-inputs") is None
+    assert await app.clicks() == 1
+    assert await app.page.locator('[data-testid="dm-composer-textarea"]').input_value() == ""
+    convo = await app.adapter.get_conversation("10-20")
+    assert convo["messages"][-1]["text"] == draft
+
+
+async def test_send_message_clears_different_restored_draft_before_typing_never_appends(app):
+    app.document("/i/chat", request_spa_document(bottom_bar=True, draft="Stale unsent draft"))
+    await app.page.goto("https://x.com/i/chat")
+    result = await app.adapter.send_message("10-20", "Fresh reply")
+    assert result["success"] is True
+    assert "reused_draft" not in result
+    assert result["click_method"] == "dom"
+    assert result["intercept_testid"] == "BottomBar"
+    assert await app.clicks() == 1
+    assert await app.page.locator('[data-testid="dm-composer-textarea"]').input_value() == ""
+    convo = await app.adapter.get_conversation("10-20")
+    assert convo["messages"][-1]["text"] == "Fresh reply"
+
+
+async def test_accept_then_send_past_bottom_bar_end_to_end(app):
+    app.document("/i/chat", request_spa_document(bottom_bar=True))
+    await app.page.goto("https://x.com/i/chat")
+    accepted = await app.adapter.manage_conversation("10-50", "accept_request")
+    assert accepted["success"] is True
+    assert accepted["evidence"]["click_method"] == "dom"
+    assert accepted["evidence"]["intercept_testid"] == "BottomBar"
+    sent = await app.adapter.send_message("10-50", "Reply after accepting request")
+    assert sent["success"] is True
+    assert sent["click_method"] == "dom"
+    assert sent["intercept_testid"] == "BottomBar"
+    assert await app.clicks() == 1
+    convo = await app.adapter.get_conversation("10-50")
+    assert convo["messages"][-1]["text"] == "Reply after accepting request"

@@ -189,7 +189,7 @@ _ARM_SEND_OBSERVER = r"""(scope, args) => {
   if (controls(sendSelector).length !== 1 || controls(composerSelector).length !== 1) throw new Error('Unsupported composer');
   const old = new Set(args.ids);
   const state = {started:false, pending:new Set(), failed:new Set(), confirmation:null};
-  let clickedSend = null, clickedComposer = null;
+  let clickedSend = null, clickedComposer = null, armedDomClick = false;
   const id = row => {
     const value = row.getAttribute('data-dm-message-row');
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value || '')
@@ -237,7 +237,7 @@ _ARM_SEND_OBSERVER = r"""(scope, args) => {
     }
   };
   const clicked = event => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted && !armedDomClick) return;
     const sends = controls(sendSelector), composers = controls(composerSelector);
     if (state.started || !scope.isConnected || sends.length !== 1 || composers.length !== 1 || !event.composedPath().includes(sends[0])) return;
     // Exclude anything that appeared before the native click, even if it was
@@ -258,7 +258,9 @@ _ARM_SEND_OBSERVER = r"""(scope, args) => {
     const current = controls(composerSelector);
     return scope.isConnected && current.length === 1 ? current[0].value.trim() === '' : null;
   };
-  window[args.key] = {state,read:()=>{scan([]);return composerEmpty()===true?state.confirmation:null;},
+  window[args.key] = {state,
+    domClick: el => { armedDomClick = true; try { el.click(); } finally { armedDomClick = false; } },
+    read:()=>{scan([]);return composerEmpty()===true?state.confirmation:null;},
     diagnostics:()=>({observer_started:state.started,composer_empty:composerEmpty(),pending_count:state.pending.size,
       failed_count:state.failed.size,scope_connected:scope.isConnected,
       composer_connected:clickedComposer?.isConnected ?? null,send_control_connected:clickedSend?.isConnected ?? null}),
@@ -380,6 +382,7 @@ def _profile_handle(href: str | None) -> str | None:
     return handle if handle not in _NON_PROFILE_ROUTES else None
 
 
+_TESTID_COMPOSER_PRIORITY = re.compile(r"(?:composer|send)", re.I)
 _TESTID_PROMPT_PRIORITY = re.compile(
     r"(?:request|prompt|accept|decline|delete|block|report|footer|composer|send|dialog|sheet|confirm|toast)",
     re.I,
@@ -400,14 +403,26 @@ _SAFE_DIGITS = re.compile(r"[0-9]{1,30}\Z")
 _SAFE_HANDLE_VALUE = re.compile(r"[A-Za-z0-9_]{1,15}\Z")
 _SAFE_POPUP_ID = re.compile(r"[A-Za-z0-9_:-]{1,80}\Z")
 _SAFE_ROUTE_PATH = re.compile(r"/[A-Za-z0-9_./-]{0,160}\Z")
-_SAFE_ERROR_TYPE = re.compile(r"[A-Za-z][A-Za-z0-9]{0,39}(?:Error|Exception)\Z")
+_SAFE_ERROR_TYPE = re.compile(r"(?:[A-Za-z][A-Za-z0-9]{0,39})?(?:Error|Exception)\Z")
 _DETAIL_FOLDERS = frozenset({"inbox", "requests", "other", "none"})
 _DETAIL_SEARCH_FOLDERS = frozenset({"inbox", "requests", "other"})
 _DETAIL_ARIA = frozenset({"true", "false", "mixed", "none"})
 _DETAIL_LABELS = frozenset({"All", "Unread", "Direct", "Groups", "Requests", "empty", "other"})
 _DETAIL_OPERATIONS = frozenset({"accept_request", "mute", "unmute", "delete"})
 _DETAIL_REPLY_STATES = frozenset({"prompt", "composer_writable", "composer_readonly", "unknown"})
-_DETAIL_STAGES = frozenset({"setup", "pre_click", "click", "observe", "header_hydrating", "route_wait"})
+_DETAIL_STAGES = frozenset({
+    "setup", "pre_click", "open", "composer", "type", "click", "observe",
+    "header_hydrating", "route_wait",
+})
+_KNOWN_NON_INTERACTIVE_OVERLAYS = frozenset({
+    "dm-file-drop-overlay",
+    "xchatEmbedOverlays",
+})
+_KNOWN_CHROME_OBSTRUCTIONS = frozenset({
+    "BottomBar",
+    "bottomBar",
+})
+_INTERCEPT_TESTID_RE = re.compile(r'data-testid="([^"]{1,120})"')
 _DETAIL_CLICK_BLOCKERS = frozenset({"intercepted", "not_stable", "outside_viewport", "not_visible", "not_enabled", "other"})
 _DETAIL_CLICK_METHODS = frozenset({"native", "dom"})
 _DETAIL_HIT_TAGS = frozenset({
@@ -725,6 +740,71 @@ def _format_detail(
     return "; ".join(parts)[:max_len]
 
 
+def _classify_click_error(exc: Exception) -> tuple[str, str | None]:
+    """Extract only an allowlisted blocker class and optional normalized testid."""
+    text = str(exc) or ""
+    if "intercepts pointer events" in text:
+        intercept_testid = None
+        for line in text.splitlines():
+            if "intercepts pointer events" in line:
+                match = _INTERCEPT_TESTID_RE.search(line)
+                if match:
+                    intercept_testid = _normalize_testid(match.group(1))
+                break
+        return "intercepted", intercept_testid
+    if "element is not stable" in text:
+        return "not_stable", None
+    if "outside of the viewport" in text:
+        return "outside_viewport", None
+    if "element is not visible" in text:
+        return "not_visible", None
+    if "element is not enabled" in text:
+        return "not_enabled", None
+    return "other", None
+
+
+async def _hit_test_element(locator: Any) -> dict[str, Any]:
+    """Inspect the topmost element at the locator's center (piercing open shadow DOM)."""
+    try:
+        info = await locator.evaluate(
+            """el => {
+              const rect = el.getBoundingClientRect();
+              const x = rect.left + rect.width / 2;
+              const y = rect.top + rect.height / 2;
+              const inViewport = rect.width > 0 && rect.height > 0 &&
+                x >= 0 && y >= 0 && x <= window.innerWidth && y <= window.innerHeight;
+              let hit = document.elementFromPoint(x, y);
+              while (hit && hit.shadowRoot && typeof hit.shadowRoot.elementFromPoint === 'function') {
+                const inner = hit.shadowRoot.elementFromPoint(x, y);
+                if (!inner || inner === hit) break;
+                hit = inner;
+              }
+              const insideButton = !!(hit && (hit === el || el.contains(hit)));
+              const chromeNode = hit ? hit.closest?.('[data-testid="BottomBar"], [data-testid="bottomBar"]') : null;
+              const tidNode = hit ? (hit.hasAttribute('data-testid') ? hit : hit.closest?.('[data-testid]')) : null;
+              const hitTestid = chromeNode ? chromeNode.getAttribute('data-testid') : (tidNode ? tidNode.getAttribute('data-testid') : null);
+              const hitTag = hit ? hit.tagName.toLowerCase() : null;
+              const hitInDialogOrMenu = !!(hit && hit.closest?.('[role="dialog"], [role="alertdialog"], [role="menu"]'));
+              const hitInConversation = !!(hit && hit.closest?.(
+                '[data-testid="dm-conversation-panel"], [data-testid="DMConversationView"], [data-testid="chatConversation"]'
+              ));
+              const hitInteractive = !!(hit && !insideButton && hit.closest?.(
+                'button, a[href], input, textarea, select, [role="button"], [role="dialog"], [role="alertdialog"], [role="menu"]'
+              ));
+              return { in_viewport: inViewport, inside_button: insideButton,
+                       hit_testid: hitTestid, hit_tag: hitTag,
+                       hit_in_chrome: !!(chromeNode && !hitInConversation && !hitInDialogOrMenu),
+                       hit_interactive: hitInteractive };
+            }"""
+        )
+        if isinstance(info, dict):
+            info["hit_testid"] = _normalize_testid(info.get("hit_testid"))
+            return info
+    except Exception:
+        pass
+    return {}
+
+
 def _safe_dom_errors(reason: str):
     """Suppress Playwright call logs, which can include private message text."""
     def decorate(method):
@@ -761,6 +841,7 @@ class MessagingMixin:
         limit: int = 12,
         *,
         include_dialogs: bool = False,
+        composer_first: bool = False,
     ) -> list[str]:
         """Collect bounded, visible data-testid values at a checked root, prompt/footer first."""
         target = root if root is not None else self.page
@@ -824,6 +905,7 @@ class MessagingMixin:
                             raw.append(tid)
         except Exception:
             pass
+        composer_priority: list[str] = []
         prompt_priority: list[str] = []
         dm_priority: list[str] = []
         other: list[str] = []
@@ -833,13 +915,15 @@ class MessagingMixin:
             if not norm or norm in seen:
                 continue
             seen.add(norm)
-            if _TESTID_PROMPT_PRIORITY.search(norm):
+            if composer_first and _TESTID_COMPOSER_PRIORITY.search(norm):
+                composer_priority.append(norm)
+            elif _TESTID_PROMPT_PRIORITY.search(norm):
                 prompt_priority.append(norm)
             elif _TESTID_PRIORITY.search(norm):
                 dm_priority.append(norm)
             else:
                 other.append(norm)
-        return (prompt_priority + dm_priority + other)[:limit]
+        return (composer_priority + prompt_priority + dm_priority + other)[:limit]
 
     async def _allowlisted_controls(self, root: Any, limit: int = 8) -> list[str]:
         """Collect normalized ARIA role:label pairs matching the UI-label allowlist only."""
@@ -1935,13 +2019,169 @@ class MessagingMixin:
                     raise
             await asyncio.sleep(0.1)
 
-    async def _assert_send_route(self, expected_url: str, *, stage: str = "send", scope: Any = None) -> None:
+    async def _prepare_chrome_safe_click(
+        self,
+        button: Any,
+        *,
+        timeout_ms: int | None = None,
+    ) -> tuple[str | None, dict[str, Any], Exception | None]:
+        """Center-scroll and trial-click a verified target; allow DOM click only past known chrome."""
+        try:
+            supports_trial = "trial" in inspect.signature(button.click).parameters
+        except (TypeError, ValueError):
+            supports_trial = False
+        if not supports_trial:
+            return "native", {}, None
+        base_timeout = (
+            timeout_ms
+            if timeout_ms is not None
+            else getattr(self, "action_confirmation_timeout_ms", self.messaging_confirmation_timeout_ms)
+        )
+        trial_timeout_ms = max(500, min(2500, base_timeout))
+        try:
+            await button.evaluate("el => el.scrollIntoView({block: 'center', inline: 'nearest'})")
+        except Exception:
+            if hasattr(button, "scroll_into_view_if_needed"):
+                try:
+                    await button.scroll_into_view_if_needed(timeout=trial_timeout_ms)
+                except Exception:
+                    pass
+        try:
+            await button.click(trial=True, timeout=trial_timeout_ms)
+        except Exception as trial_exc:
+            blocker, err_testid = _classify_click_error(trial_exc)
+            hit = await _hit_test_element(button)
+            intercept_testid = (
+                hit.get("hit_testid")
+                if hit.get("hit_in_chrome")
+                else (err_testid or hit.get("hit_testid"))
+            )
+            trial_diag = {
+                "click_blocker": blocker,
+                "intercept_testid": intercept_testid,
+                "hit_tag": hit.get("hit_tag"),
+                "in_viewport": hit.get("in_viewport"),
+            }
+            known_overlay = (
+                intercept_testid in _KNOWN_NON_INTERACTIVE_OVERLAYS
+                and hit.get("hit_interactive") is False
+            )
+            known_chrome = (
+                intercept_testid in _KNOWN_CHROME_OBSTRUCTIONS
+                and hit.get("hit_in_chrome") is True
+            )
+            can_dom_click = (
+                blocker == "intercepted"
+                and (known_overlay or known_chrome)
+                and not await self._visible(
+                    self.page.locator('[role="dialog"], [role="alertdialog"], [role="menu"]')
+                )
+                and await button.is_visible()
+                and await button.is_enabled()
+                and await button.get_attribute("aria-disabled") != "true"
+            )
+            if not can_dom_click:
+                return None, trial_diag, trial_exc
+            return "dom", trial_diag, None
+        return "native", {}, None
+
+    async def _execute_chrome_safe_click(
+        self,
+        button: Any,
+        click_method: str,
+        *,
+        observer_key: str | None = None,
+    ) -> None:
+        if click_method == "dom":
+            if observer_key is not None:
+                await button.evaluate(
+                    "(el, key) => { const obs = key && window[key]; if (obs && obs.domClick) { obs.domClick(el); } else { el.click(); } }",
+                    observer_key,
+                )
+            else:
+                await button.evaluate("el => el.click()")
+        else:
+            await button.click()
+
+    async def _send_detail(
+        self,
+        check: str,
+        *,
+        scope: Any = None,
+        expected: Any = None,
+        stage: str | None = None,
+        **fields: Any,
+    ) -> str:
+        extra = dict(fields)
+        if stage is not None:
+            extra.setdefault("stage", stage)
+        target_scope = scope
+        try:
+            if target_scope is None:
+                roots = await self._visible(self.page.locator(_CONVERSATION))
+                target_scope = roots[0] if len(roots) == 1 else self.page
+            dialogs = await self._visible(self.page.locator('[role="dialog"], [role="alertdialog"]'))
+            if dialogs or "dialog_count" in extra:
+                extra.setdefault("dialog_count", len(dialogs))
+        except Exception:
+            pass
+        testids = await self._root_testids(
+            target_scope, limit=20, include_dialogs=True, composer_first=True,
+        )
+        if testids:
+            extra["testids"] = testids
+        return await self._dom_detail(
+            check,
+            root=target_scope,
+            expected=expected,
+            include_testids=False,
+            max_len=800,
+            max_testids=20,
+            max_testid_chars=360,
+            **extra,
+        )
+
+    async def _clear_composer(self, composer: Any) -> bool:
+        """Clear an existing draft completely before typing; never append."""
+        await composer.fill("")
+        if await self._composer_value(composer) == "":
+            return True
+        if hasattr(composer, "press"):
+            try:
+                if hasattr(composer, "focus"):
+                    await composer.focus()
+                await composer.press("ControlOrMeta+a")
+                await composer.press("Backspace")
+            except Exception:
+                pass
+            if await self._composer_value(composer) == "":
+                return True
+        return False
+
+    async def _assert_send_route(
+        self,
+        expected_url: str,
+        *,
+        stage: str = "send",
+        scope: Any = None,
+        detail_stage: str | None = None,
+    ) -> None:
         try:
             actual_url, _ = conversation_url(self.page.url)
         except ValueError:
-            raise await self._dom_error("conversation_mismatch", f"send_route_{stage}_invalid_url", root=scope, expected=expected_url) from None
+            raise BrowserActionError(
+                "conversation_mismatch",
+                detail=await self._send_detail(
+                    f"send_route_{stage}_invalid_url", scope=scope, expected=expected_url, stage=detail_stage,
+                ),
+            ) from None
         if actual_url != expected_url:
-            raise await self._dom_error("conversation_mismatch", f"send_route_{stage}_mismatch", root=scope, expected=expected_url)
+            raise BrowserActionError(
+                "conversation_mismatch",
+                detail=await self._send_detail(
+                    f"send_route_{stage}_mismatch", scope=scope, expected=expected_url, stage=detail_stage,
+                ),
+            )
 
     async def _new_conversation(self, handle: str) -> Any:
         # A native profile Message action may already have opened the exact
@@ -2064,8 +2304,14 @@ class MessagingMixin:
                 return message
         return None
 
-    async def _send_unconfirmed(self, stage: str, observer_key: str | None,
-                                composer: Any) -> BrowserActionError:
+    async def _send_unconfirmed(
+        self,
+        stage: str,
+        observer_key: str | None,
+        composer: Any,
+        *,
+        detail: str = "",
+    ) -> BrowserActionError:
         """Capture primitive diagnostics before disposing an uncertain send.
 
         Inspection failure remains unknown. No browser exceptions, URLs, DOM
@@ -2094,7 +2340,7 @@ class MessagingMixin:
                 diagnostics["composer_empty"] = not (await self._composer_value(composer)).strip()
         except Exception:
             pass
-        error = BrowserActionError("send_unconfirmed")
+        error = BrowserActionError("send_unconfirmed", detail=detail)
         error.diagnostics = diagnostics
         return error
 
@@ -2113,98 +2359,227 @@ class MessagingMixin:
             raise ValueError("text must contain between 1 and 10000 characters.")
         recipient = normalize_recipient(recipient)
         handle_match = _HANDLE.fullmatch(recipient) if recipient.startswith("@") else None
-        if handle_match:
-            scope = await self._new_conversation(handle_match.group(1))
-        else:
-            scope, _, _ = await self._open_conversation(recipient)
-        await self._messaging_blocked()
-        send_url, _ = conversation_url(self.page.url)
-        await self._require_writable_before_composer(scope, send_url)
-        validator = getattr(self, "recipient_validator", None)
-        expected_handle = handle_match.group(1) if handle_match else None
-        verify_identity = validator is not None or expected_handle is not None
-        participants = await self._wait_participants(scope, expected_handle) if verify_identity else None
-        composer, send = await self._composer(scope)
-        # Do not overwrite a human's existing draft.
-        if (await self._composer_value(composer)).strip():
-            raise BrowserActionError("composer_not_empty")
-        before = await self._message_snapshot(scope)
-        await composer.fill(text)
-        await self._messaging_blocked()
-        await self._assert_send_route(send_url, stage="after_fill", scope=scope)
-        if send is None:
-            send = await self._wait_one(
-                scope.locator(_SEND), check="send_message_wait_send_button", root=scope, expected=send_url
-            )
-        if not await send.is_enabled():
-            raise BrowserActionError("send_disabled")
-        modern = await send.get_attribute("data-testid") == "dm-composer-send-button"
-        if modern and before and not before[-1]["message_id"]:
-            raise await self._dom_error("unsupported_dom", "send_message_missing_anchor_id", root=scope, expected=send_url, before_count=len(before))
-        if verify_identity:
-            current_participants = await self._participant_handles(scope, expected_handle)
-            if current_participants != participants:
-                raise BrowserActionError("recipient_mismatch")
-            if validator is not None:
-                await self._validate_participants(validator, current_participants)
-            if await self._participant_handles(scope, expected_handle) != participants:
-                raise BrowserActionError("recipient_mismatch")
-        observer_key = None
+        stage = "open"
+        scope = None
+        send_url = None
+        click_method = None
+        trial_diag: dict[str, Any] = {}
         try:
-            if modern:
-                observer_key = "__xuse_send_" + uuid.uuid4().hex
-                await scope.evaluate(_ARM_SEND_OBSERVER, {
-                    "key": observer_key, "text": text,
-                    "ids": [message["message_id"] for message in before if message["message_id"]],
-                    "anchor": before[-1]["message_id"] if before else None,
-                })
+            if handle_match:
+                scope = await self._new_conversation(handle_match.group(1))
+            else:
+                scope, _, _ = await self._open_conversation(recipient)
+            await self._messaging_blocked()
+            send_url, _ = conversation_url(self.page.url)
+            stage = "composer"
+            await self._require_writable_before_composer(scope, send_url)
+            validator = getattr(self, "recipient_validator", None)
+            expected_handle = handle_match.group(1) if handle_match else None
+            verify_identity = validator is not None or expected_handle is not None
+            participants = await self._wait_participants(scope, expected_handle) if verify_identity else None
+
+            composer, send = await self._composer(scope)
+            existing = await self._composer_value(composer)
+            before = await self._message_snapshot(scope)
+
+            stage = "type"
+            reused_draft = existing == text
+            if not reused_draft:
+                if existing:
+                    if not await self._clear_composer(composer):
+                        raise BrowserActionError(
+                            "outcome_unknown",
+                            detail=await self._send_detail(
+                                "send_message_clear_failed", scope=scope, expected=send_url, stage="type",
+                            ),
+                        )
+                await composer.fill(text)
+            await self._messaging_blocked()
+            await self._assert_send_route(send_url, stage="after_fill", scope=scope, detail_stage="type")
+            if await self._composer_value(composer) != text:
+                raise BrowserActionError(
+                    "outcome_unknown",
+                    detail=await self._send_detail(
+                        "send_message_text_mismatch", scope=scope, expected=send_url, stage="type",
+                    ),
+                )
+
+            stage = "click"
+            if send is None:
+                send = await self._wait_one(
+                    scope.locator(_SEND), check="send_message_wait_send_button", root=scope, expected=send_url
+                )
+            if not await send.is_enabled():
+                raise BrowserActionError("send_disabled")
+            modern = await send.get_attribute("data-testid") == "dm-composer-send-button"
+            if modern and before and not before[-1]["message_id"]:
+                raise BrowserActionError(
+                    "unsupported_dom",
+                    detail=await self._send_detail(
+                        "send_message_missing_anchor_id", scope=scope, expected=send_url,
+                        stage="click", before_count=len(before),
+                    ),
+                )
             if verify_identity:
                 current_participants = await self._participant_handles(scope, expected_handle)
                 if current_participants != participants:
                     raise BrowserActionError("recipient_mismatch")
-            # Recheck all local policy after the final awaited DOM inspection.
-            # The only subsequent DOM operation before confirmation is the
-            # single native Send click.
-            before_write = getattr(self, "_before_write", None)
-            if before_write is not None:
-                result = before_write()
-                if inspect.isawaitable(result):
-                    await result
-            if validator is not None:
-                await self._validate_participants(validator, current_participants)
-            await self._assert_send_route(send_url, stage="before_click", scope=scope)
-            await send.click()
-            deadline = asyncio.get_running_loop().time() + self.messaging_confirmation_timeout_ms / 1000
-            while True:
-                await self._messaging_blocked()
-                try:
-                    current_url, current_id = conversation_url(self.page.url)
-                except ValueError:
-                    raise await self._send_unconfirmed("route_changed", observer_key, composer) from None
-                if current_url != send_url:
-                    raise await self._send_unconfirmed("route_changed", observer_key, composer)
+                if validator is not None:
+                    await self._validate_participants(validator, current_participants)
+                if await self._participant_handles(scope, expected_handle) != participants:
+                    raise BrowserActionError("recipient_mismatch")
+
+            click_method, trial_diag, trial_exc = await self._prepare_chrome_safe_click(
+                send, timeout_ms=self.messaging_confirmation_timeout_ms,
+            )
+            if click_method is None:
+                raise BrowserActionError(
+                    "outcome_unknown",
+                    detail=await self._send_detail(
+                        "send_message_click_error", scope=scope, expected=send_url,
+                        stage="click", error_type=type(trial_exc).__name__, **trial_diag,
+                    ),
+                ) from None
+
+            observer_key = None
+            try:
                 if modern:
-                    evidence = await self.page.evaluate("key => window[key]?.read() || null", observer_key)
-                else:
-                    evidence = self._new_outgoing(before, await self._message_snapshot(scope), text)
-                if evidence and (modern or not (await self._composer_value(composer)).strip()):
-                    if self.page.url.rstrip("/") != current_url:
-                        raise await self._send_unconfirmed("route_changed", observer_key, composer)
-                    return {
-                        "success": True, "action": "send_message", "status": "confirmed", "source": "browser_dom",
-                        "conversation_id": current_id, "url": current_url,
-                        "recipient": recipient, "message_id": evidence["message_id"],
-                        "confirmation": "new_local_pending_to_sent_message_and_cleared_composer" if modern else "new_outgoing_message_and_cleared_composer",
-                    }
-                if asyncio.get_running_loop().time() >= deadline:
-                    raise await self._send_unconfirmed("confirmation_timeout", observer_key, composer)
-                await asyncio.sleep(0.1)
-        finally:
-            if observer_key is not None:
-                try:
-                    await self.page.evaluate("key => {const observation=window[key]; if(observation){observation.dispose(); delete window[key];}}", observer_key)
-                except Exception:
-                    pass
+                    observer_key = "__xuse_send_" + uuid.uuid4().hex
+                    await scope.evaluate(_ARM_SEND_OBSERVER, {
+                        "key": observer_key, "text": text,
+                        "ids": [message["message_id"] for message in before if message["message_id"]],
+                        "anchor": before[-1]["message_id"] if before else None,
+                    })
+                if verify_identity:
+                    current_participants = await self._participant_handles(scope, expected_handle)
+                    if current_participants != participants:
+                        raise BrowserActionError("recipient_mismatch")
+                # Recheck all local policy after the final awaited DOM inspection.
+                # The only subsequent DOM operation before confirmation is the
+                # single verified Send click.
+                before_write = getattr(self, "_before_write", None)
+                if before_write is not None:
+                    result = before_write()
+                    if inspect.isawaitable(result):
+                        await result
+                if validator is not None:
+                    await self._validate_participants(validator, current_participants)
+                await self._assert_send_route(send_url, stage="before_click", scope=scope, detail_stage="click")
+                if click_method == "dom":
+                    if (
+                        await self._visible(self.page.locator('[role="dialog"], [role="alertdialog"], [role="menu"]'))
+                        or not await send.is_visible()
+                        or not await send.is_enabled()
+                        or await send.get_attribute("aria-disabled") == "true"
+                    ):
+                        raise BrowserActionError(
+                            "outcome_unknown",
+                            detail=await self._send_detail(
+                                "send_message_click_error", scope=scope, expected=send_url,
+                                stage="click", click_method=click_method, **trial_diag,
+                            ),
+                        )
+                await self._execute_chrome_safe_click(send, click_method, observer_key=observer_key)
+
+                stage = "observe"
+                deadline = asyncio.get_running_loop().time() + self.messaging_confirmation_timeout_ms / 1000
+                while True:
+                    await self._messaging_blocked()
+                    try:
+                        current_url, current_id = conversation_url(self.page.url)
+                    except ValueError:
+                        raise await self._send_unconfirmed(
+                            "route_changed", observer_key, composer,
+                            detail=await self._send_detail(
+                                "send_message_observe_route_changed", scope=scope, expected=send_url,
+                                stage="observe", click_method=click_method, **trial_diag,
+                            ),
+                        ) from None
+                    if current_url != send_url:
+                        raise await self._send_unconfirmed(
+                            "route_changed", observer_key, composer,
+                            detail=await self._send_detail(
+                                "send_message_observe_route_changed", scope=scope, expected=send_url,
+                                stage="observe", click_method=click_method, **trial_diag,
+                            ),
+                        )
+                    if modern:
+                        evidence = await self.page.evaluate("key => window[key]?.read() || null", observer_key)
+                    else:
+                        evidence = self._new_outgoing(before, await self._message_snapshot(scope), text)
+                    if evidence and (modern or not (await self._composer_value(composer)).strip()):
+                        if self.page.url.rstrip("/") != current_url:
+                            raise await self._send_unconfirmed(
+                                "route_changed", observer_key, composer,
+                                detail=await self._send_detail(
+                                    "send_message_observe_route_changed", scope=scope, expected=send_url,
+                                    stage="observe", click_method=click_method, **trial_diag,
+                                ),
+                            )
+                        response = {
+                            "success": True, "action": "send_message", "status": "confirmed", "source": "browser_dom",
+                            "conversation_id": current_id, "url": current_url,
+                            "recipient": recipient, "message_id": evidence["message_id"],
+                            "confirmation": "new_local_pending_to_sent_message_and_cleared_composer" if modern else "new_outgoing_message_and_cleared_composer",
+                            "click_method": click_method,
+                        }
+                        if trial_diag.get("intercept_testid"):
+                            response["intercept_testid"] = trial_diag["intercept_testid"]
+                        if reused_draft:
+                            response["reused_draft"] = True
+                        return response
+                    if asyncio.get_running_loop().time() >= deadline:
+                        raise await self._send_unconfirmed(
+                            "confirmation_timeout", observer_key, composer,
+                            detail=await self._send_detail(
+                                "send_message_observe_timeout", scope=scope, expected=send_url,
+                                stage="observe", click_method=click_method, **trial_diag,
+                            ),
+                        )
+                    await asyncio.sleep(0.1)
+            finally:
+                if observer_key is not None:
+                    try:
+                        await self.page.evaluate("key => {const observation=window[key]; if(observation){observation.dispose(); delete window[key];}}", observer_key)
+                    except Exception:
+                        pass
+        except BrowserActionError as exc:
+            if exc.reason in {"outcome_unknown", "unsupported_dom", "conversation_mismatch"}:
+                if not exc.detail:
+                    exc.detail = await self._send_detail(
+                        f"send_message_{stage}_error",
+                        scope=scope,
+                        expected=send_url,
+                        stage=stage,
+                        click_method=click_method,
+                        **trial_diag,
+                    )
+                elif "stage=" not in exc.detail:
+                    extra = f"stage={stage}"
+                    if "testids=" not in exc.detail:
+                        testids = await self._root_testids(
+                            scope, limit=12, include_dialogs=True, composer_first=True,
+                        )
+                        formatted_tids = _fmt_testids(testids, max_items=12, max_chars=240)
+                        if formatted_tids:
+                            extra = f"{extra}; testids={formatted_tids}"
+                    exc.detail = f"{exc.detail}; {extra}"[:800]
+            raise
+        except (BrowserBlocked, ValueError):
+            raise
+        except Exception as exc:
+            raise BrowserActionError(
+                "outcome_unknown",
+                detail=await self._send_detail(
+                    f"send_message_{stage}_error",
+                    scope=scope,
+                    expected=send_url,
+                    stage=stage,
+                    error_type=type(exc).__name__,
+                    click_method=click_method,
+                    **trial_diag,
+                ),
+            ) from None
 
     def _on_passcode_recovery(self) -> bool:
         current = urlsplit(self.page.url)
