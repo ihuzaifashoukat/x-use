@@ -754,14 +754,14 @@ def test_format_detail_enforces_allowlist_and_drops_text_and_display_names():
     click_detail = _format_detail(
         "accept_request_click_error",
         click_blocker="intercepted",
-        click_method="dom_click",
-        intercept_testid="dm-file-drop-overlay",
+        click_method="dom",
+        intercept_testid="BottomBar",
         hit_tag="div",
         in_viewport=True,
     )
     assert "click_blocker=intercepted" in click_detail
-    assert "click_method=dom_click" in click_detail
-    assert "intercept_testid=dm-file-drop-overlay" in click_detail
+    assert "click_method=dom" in click_detail
+    assert "intercept_testid=BottomBar" in click_detail
     assert "hit_tag=div" in click_detail
     assert "in_viewport=True" in click_detail
 

@@ -23,6 +23,11 @@ project follows [semantic versioning](https://semver.org/). See
   approved after accepting. `conversation_mismatch` and `unsupported_dom`
   errors now carry an allowlisted `detail` identifying the failed check, route
   and observed DOM state.
+- Note: in the default headless browser window (no explicit viewport set), X
+  rendered its narrow layout with `BottomBar` overlapping the request prompt;
+  `accept_request` scrolls the button into view and falls back to a verified
+  DOM click when intercepted only by `BottomBar` or known non-interactive
+  overlays, in case a desktop viewport is preferred in a follow-up.
 
 ## [3.3.0] - 2026-11-16
 

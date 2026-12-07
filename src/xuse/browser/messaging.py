@@ -409,7 +409,7 @@ _DETAIL_OPERATIONS = frozenset({"accept_request", "mute", "unmute", "delete"})
 _DETAIL_REPLY_STATES = frozenset({"prompt", "composer_writable", "composer_readonly", "unknown"})
 _DETAIL_STAGES = frozenset({"setup", "pre_click", "click", "observe", "header_hydrating", "route_wait"})
 _DETAIL_CLICK_BLOCKERS = frozenset({"intercepted", "not_stable", "outside_viewport", "not_visible", "not_enabled", "other"})
-_DETAIL_CLICK_METHODS = frozenset({"native", "dom_click"})
+_DETAIL_CLICK_METHODS = frozenset({"native", "dom"})
 _DETAIL_HIT_TAGS = frozenset({
     "div", "span", "section", "button", "a", "dialog", "main", "header", "footer",
     "nav", "aside", "article", "form", "input", "textarea", "svg", "p", "ul", "li", "body", "html",

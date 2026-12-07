@@ -22,6 +22,12 @@ _KNOWN_NON_INTERACTIVE_OVERLAYS = frozenset({
     'dm-file-drop-overlay',
     'xchatEmbedOverlays',
 })
+# Persistent page chrome outside the conversation panel that can overlap the
+# request prompt at the bottom of narrow/mobile viewports.
+_KNOWN_CHROME_OBSTRUCTIONS = frozenset({
+    'BottomBar',
+    'bottomBar',
+})
 _INTERCEPT_TESTID_RE = re.compile(r'data-testid="([^"]{1,120})"')
 
 
@@ -65,14 +71,21 @@ async def _hit_test_element(locator):
                 hit = inner;
               }
               const insideButton = !!(hit && (hit === el || el.contains(hit)));
+              const chromeNode = hit ? hit.closest?.('[data-testid="BottomBar"], [data-testid="bottomBar"]') : null;
               const tidNode = hit ? (hit.hasAttribute('data-testid') ? hit : hit.closest?.('[data-testid]')) : null;
-              const hitTestid = tidNode ? tidNode.getAttribute('data-testid') : null;
+              const hitTestid = chromeNode ? chromeNode.getAttribute('data-testid') : (tidNode ? tidNode.getAttribute('data-testid') : null);
               const hitTag = hit ? hit.tagName.toLowerCase() : null;
+              const hitInDialogOrMenu = !!(hit && hit.closest?.('[role="dialog"], [role="alertdialog"], [role="menu"]'));
+              const hitInConversation = !!(hit && hit.closest?.(
+                '[data-testid="dm-conversation-panel"], [data-testid="DMConversationView"], [data-testid="chatConversation"]'
+              ));
               const hitInteractive = !!(hit && !insideButton && hit.closest?.(
                 'button, a[href], input, textarea, select, [role="button"], [role="dialog"], [role="alertdialog"], [role="menu"]'
               ));
               return { in_viewport: inViewport, inside_button: insideButton,
-                       hit_testid: hitTestid, hit_tag: hitTag, hit_interactive: hitInteractive };
+                       hit_testid: hitTestid, hit_tag: hitTag,
+                       hit_in_chrome: !!(chromeNode && !hitInConversation && !hitInDialogOrMenu),
+                       hit_interactive: hitInteractive };
             }"""
         )
         if isinstance(info, dict):
@@ -197,23 +210,36 @@ class ControlsMixin:
         click_method = 'native'
         trial_diag = {}
         try:
+            await button.evaluate("el => el.scrollIntoView({block: 'center', inline: 'nearest'})")
+        except Exception:
             if hasattr(button, 'scroll_into_view_if_needed'):
-                await button.scroll_into_view_if_needed(timeout=trial_timeout_ms)
+                try:
+                    await button.scroll_into_view_if_needed(timeout=trial_timeout_ms)
+                except Exception:
+                    pass
+        try:
             await button.click(trial=True, timeout=trial_timeout_ms)
         except Exception as trial_exc:
             blocker, err_testid = _classify_click_error(trial_exc)
             hit = await _hit_test_element(button)
-            intercept_testid = err_testid or hit.get('hit_testid')
+            intercept_testid = hit.get('hit_testid') if hit.get('hit_in_chrome') else (err_testid or hit.get('hit_testid'))
             trial_diag = {
                 'click_blocker': blocker,
                 'intercept_testid': intercept_testid,
                 'hit_tag': hit.get('hit_tag'),
                 'in_viewport': hit.get('in_viewport'),
             }
+            known_overlay = (
+                intercept_testid in _KNOWN_NON_INTERACTIVE_OVERLAYS
+                and hit.get('hit_interactive') is False
+            )
+            known_chrome = (
+                intercept_testid in _KNOWN_CHROME_OBSTRUCTIONS
+                and hit.get('hit_in_chrome') is True
+            )
             can_dom_click = (
                 blocker == 'intercepted'
-                and intercept_testid in _KNOWN_NON_INTERACTIVE_OVERLAYS
-                and hit.get('hit_interactive') is False
+                and (known_overlay or known_chrome)
                 and not await self._visible(self.page.locator('[role="dialog"], [role="alertdialog"], [role="menu"]'))
                 and await button.is_visible()
                 and await button.is_enabled()
@@ -225,12 +251,12 @@ class ControlsMixin:
                     expected_id=resolved, stage='click', error_type=type(trial_exc).__name__,
                     **trial_diag,
                 )) from None
-            click_method = 'dom_click'
+            click_method = 'dom'
 
         try:
             await self._conversation_guard(scope, url, participants)
             self._before_write()
-            if click_method == 'dom_click':
+            if click_method == 'dom':
                 await button.evaluate('el => el.click()')
             else:
                 await button.click()
