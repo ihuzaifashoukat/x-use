@@ -24,13 +24,16 @@ _MSG_OTHER = "44444444-4444-4444-8444-444444444444"
 _MSG_SENT = "55555555-5555-4555-8555-555555555555"
 
 
-def request_spa_document(*, has_other=True, duplicate_request=False, selection="all", accept_mode="promote"):
+def request_spa_document(*, has_other=True, duplicate_request=False, selection="all",
+                         accept_mode="promote", overlay=None, accept_disabled=False):
     """Contract fixture for shadow-DOM /i/chat with inbox, requests, optional other, and conversation panel."""
     config = json.dumps({
         "hasOther": has_other,
         "duplicateRequest": duplicate_request,
         "selection": selection,
         "acceptMode": accept_mode,
+        "overlay": overlay,
+        "acceptDisabled": accept_disabled,
         "sentUuid": _MSG_SENT,
         "threads": {
             "10-20": {
@@ -135,8 +138,12 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
         if(selectedId&&cfg.threads[selectedId]){
           const t=cfg.threads[selectedId];
           const view=document.createElement('section');view.dataset.testid='dm-conversation-panel';
+          view.style.position='relative';
           const content=document.createElement('div');content.dataset.testid='dm-conversation-content';
           const dropOverlay=document.createElement('div');dropOverlay.dataset.testid='dm-file-drop-overlay';dropOverlay.textContent='.';
+          if(cfg.overlay==='dm-file-drop-overlay'){
+            dropOverlay.style.cssText='position:absolute;inset:0;z-index:20;pointer-events:auto;';
+          }
           const headerLayer=document.createElement('div');headerLayer.dataset.testid='dm-conversation-header-layer';
           const header=document.createElement('header');header.dataset.testid='dm-conversation-header';
           const uname=document.createElement('span');uname.dataset.testid='dm-conversation-username';
@@ -153,6 +160,7 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
           if(t.pending){
             const prompt=document.createElement('section');prompt.dataset.testid='dm-message-request-prompt';
             const accept=document.createElement('button');accept.dataset.testid='dm-message-request-accept-button';accept.textContent='Accept';
+            if(cfg.acceptDisabled)accept.disabled=true;
             const delBtn=document.createElement('button');delBtn.textContent='Delete';
             const blkBtn=document.createElement('button');blkBtn.textContent='Block';
             const decoyBtn=document.createElement('button');decoyBtn.textContent='Private Sender Label';
@@ -200,6 +208,13 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
             };
             composer.addEventListener('input',drawControls);drawControls();
             content.append(composer,controls);
+          }
+          if(cfg.overlay==='unknown-interceptor'||cfg.overlay==='dialog-interceptor'){
+            const blocker=document.createElement('div');
+            blocker.dataset.testid=cfg.overlay;
+            if(cfg.overlay==='dialog-interceptor')blocker.setAttribute('role','dialog');
+            blocker.style.cssText='position:absolute;inset:0;z-index:30;pointer-events:auto;';
+            content.append(blocker);
           }
           view.append(content);
           shadow.querySelector('#detail').append(view);
@@ -419,3 +434,60 @@ async def test_accept_request_dialog_timeout_reports_dialog_controls_and_testids
     assert "dm-accept-confirm-sheet" in detail
     assert "Secret Dialog Text" not in detail
     assert "Private Sender Label" not in detail
+
+
+async def test_accept_request_clicks_past_file_drop_overlay_via_dom_click(app):
+    app.document("/i/chat", request_spa_document(overlay="dm-file-drop-overlay"))
+    await app.page.goto("https://x.com/i/chat")
+    accepted = await app.adapter.manage_conversation("10-50", "accept_request")
+    assert accepted["success"] is True
+    assert accepted["evidence"]["observed"] == "writable_composer"
+    assert accepted["evidence"]["click_method"] == "dom_click"
+    assert accepted["evidence"]["intercept_testid"] == "dm-file-drop-overlay"
+    assert await app.page.locator("html").get_attribute("data-accept-clicks") == "1"
+
+
+@pytest.mark.parametrize("overlay", ["unknown-interceptor", "dialog-interceptor"])
+async def test_accept_request_unknown_or_dialog_interceptor_fails_closed_with_detail(app, overlay):
+    app.adapter.action_confirmation_timeout_ms = 600
+    try:
+        app.document("/i/chat", request_spa_document(overlay=overlay))
+        await app.page.goto("https://x.com/i/chat")
+        with pytest.raises(BrowserActionError) as exc:
+            await app.adapter.manage_conversation("10-50", "accept_request")
+    finally:
+        app.adapter.action_confirmation_timeout_ms = 15000
+    assert exc.value.reason == "outcome_unknown"
+    detail = exc.value.detail
+    assert "check=accept_request_click_error" in detail
+    assert "click_blocker=intercepted" in detail
+    assert f"intercept_testid={overlay}" in detail
+    assert await app.page.locator("html").get_attribute("data-accept-clicks") is None
+
+
+async def test_accept_request_disabled_button_under_overlay_fails_closed(app):
+    app.document("/i/chat", request_spa_document(overlay="dm-file-drop-overlay", accept_disabled=True))
+    await app.page.goto("https://x.com/i/chat")
+    with pytest.raises(BrowserActionError) as exc:
+        await app.adapter.manage_conversation("10-50", "accept_request")
+    assert exc.value.reason == "feature_unavailable"
+    assert "check=accept_request_button_disabled" in exc.value.detail
+    assert await app.page.locator("html").get_attribute("data-accept-clicks") is None
+
+
+async def test_accept_request_dom_click_timeout_retains_trial_diagnostics(app):
+    app.adapter.action_confirmation_timeout_ms = 500
+    try:
+        app.document("/i/chat", request_spa_document(overlay="dm-file-drop-overlay", accept_mode="no_op"))
+        await app.page.goto("https://x.com/i/chat")
+        with pytest.raises(BrowserActionError) as exc:
+            await app.adapter.manage_conversation("10-50", "accept_request")
+    finally:
+        app.adapter.action_confirmation_timeout_ms = 15000
+    assert exc.value.reason == "outcome_unknown"
+    detail = exc.value.detail
+    assert "check=accept_request_observe_timeout" in detail
+    assert "click_method=dom_click" in detail
+    assert "click_blocker=intercepted" in detail
+    assert "intercept_testid=dm-file-drop-overlay" in detail
+    assert await app.page.locator("html").get_attribute("data-accept-clicks") == "1"

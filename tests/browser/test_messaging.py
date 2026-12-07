@@ -743,6 +743,28 @@ def test_format_detail_enforces_allowlist_and_drops_text_and_display_names():
         assert forbidden not in detail
     assert "error_type=" not in _format_detail("x", error_type="Playwright call log: secret")
 
+    from xuse.browser.controls import _classify_click_error
+
+    err = RuntimeError(
+        'Locator.click: Timeout 2500ms exceeded.\n'
+        '  - <div data-testid="dm-file-drop-overlay">Private text</div> intercepts pointer events'
+    )
+    assert _classify_click_error(err) == ("intercepted", "dm-file-drop-overlay")
+    assert _classify_click_error(RuntimeError("element is not stable")) == ("not_stable", None)
+    click_detail = _format_detail(
+        "accept_request_click_error",
+        click_blocker="intercepted",
+        click_method="dom_click",
+        intercept_testid="dm-file-drop-overlay",
+        hit_tag="div",
+        in_viewport=True,
+    )
+    assert "click_blocker=intercepted" in click_detail
+    assert "click_method=dom_click" in click_detail
+    assert "intercept_testid=dm-file-drop-overlay" in click_detail
+    assert "hit_tag=div" in click_detail
+    assert "in_viewport=True" in click_detail
+
 
 @pytest.mark.asyncio
 async def test_failure_after_composer_fill_never_raises_acceptance_required():

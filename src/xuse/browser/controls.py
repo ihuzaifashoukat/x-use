@@ -8,7 +8,79 @@ import re
 from contextlib import asynccontextmanager
 
 from .errors import BrowserActionError, BrowserBlocked
-from .messaging import _safe_dom_errors as safe, _CONVERSATION, _HEADER, _REQUEST_PROMPT, conversation_url
+from .messaging import (
+    _CONVERSATION,
+    _HEADER,
+    _REQUEST_PROMPT,
+    _normalize_testid,
+    _safe_dom_errors as safe,
+    conversation_url,
+)
+
+# Non-interactive drop/overlay layers observed covering the chat panel on X.
+_KNOWN_NON_INTERACTIVE_OVERLAYS = frozenset({
+    'dm-file-drop-overlay',
+    'xchatEmbedOverlays',
+})
+_INTERCEPT_TESTID_RE = re.compile(r'data-testid="([^"]{1,120})"')
+
+
+def _classify_click_error(exc):
+    """Extract only an allowlisted blocker class and optional normalized testid."""
+    text = str(exc) or ''
+    if 'intercepts pointer events' in text:
+        intercept_testid = None
+        for line in text.splitlines():
+            if 'intercepts pointer events' in line:
+                match = _INTERCEPT_TESTID_RE.search(line)
+                if match:
+                    intercept_testid = _normalize_testid(match.group(1))
+                break
+        return 'intercepted', intercept_testid
+    if 'element is not stable' in text:
+        return 'not_stable', None
+    if 'outside of the viewport' in text:
+        return 'outside_viewport', None
+    if 'element is not visible' in text:
+        return 'not_visible', None
+    if 'element is not enabled' in text:
+        return 'not_enabled', None
+    return 'other', None
+
+
+async def _hit_test_element(locator):
+    """Inspect the topmost element at the locator's center (piercing open shadow DOM)."""
+    try:
+        info = await locator.evaluate(
+            """el => {
+              const rect = el.getBoundingClientRect();
+              const x = rect.left + rect.width / 2;
+              const y = rect.top + rect.height / 2;
+              const inViewport = rect.width > 0 && rect.height > 0 &&
+                x >= 0 && y >= 0 && x <= window.innerWidth && y <= window.innerHeight;
+              let hit = document.elementFromPoint(x, y);
+              while (hit && hit.shadowRoot && typeof hit.shadowRoot.elementFromPoint === 'function') {
+                const inner = hit.shadowRoot.elementFromPoint(x, y);
+                if (!inner || inner === hit) break;
+                hit = inner;
+              }
+              const insideButton = !!(hit && (hit === el || el.contains(hit)));
+              const tidNode = hit ? (hit.hasAttribute('data-testid') ? hit : hit.closest?.('[data-testid]')) : null;
+              const hitTestid = tidNode ? tidNode.getAttribute('data-testid') : null;
+              const hitTag = hit ? hit.tagName.toLowerCase() : null;
+              const hitInteractive = !!(hit && !insideButton && hit.closest?.(
+                'button, a[href], input, textarea, select, [role="button"], [role="dialog"], [role="alertdialog"], [role="menu"]'
+              ));
+              return { in_viewport: inViewport, inside_button: insideButton,
+                       hit_testid: hitTestid, hit_tag: hitTag, hit_interactive: hitInteractive };
+            }"""
+        )
+        if isinstance(info, dict):
+            info['hit_testid'] = _normalize_testid(info.get('hit_testid'))
+            return info
+    except Exception:
+        pass
+    return {}
 
 
 class ControlsMixin:
@@ -113,7 +185,6 @@ class ControlsMixin:
                     expected_id=resolved, stage='pre_click',
                 ))
             await self._conversation_guard(scope, url, participants)
-            self._before_write()
         except (BrowserActionError, BrowserBlocked, ValueError):
             raise
         except Exception as exc:
@@ -122,16 +193,58 @@ class ControlsMixin:
                 expected_id=resolved, stage='pre_click', error_type=type(exc).__name__,
             )) from None
 
+        trial_timeout_ms = max(500, min(2500, self.action_confirmation_timeout_ms))
+        click_method = 'native'
+        trial_diag = {}
         try:
-            await button.click()
+            if hasattr(button, 'scroll_into_view_if_needed'):
+                await button.scroll_into_view_if_needed(timeout=trial_timeout_ms)
+            await button.click(trial=True, timeout=trial_timeout_ms)
+        except Exception as trial_exc:
+            blocker, err_testid = _classify_click_error(trial_exc)
+            hit = await _hit_test_element(button)
+            intercept_testid = err_testid or hit.get('hit_testid')
+            trial_diag = {
+                'click_blocker': blocker,
+                'intercept_testid': intercept_testid,
+                'hit_tag': hit.get('hit_tag'),
+                'in_viewport': hit.get('in_viewport'),
+            }
+            can_dom_click = (
+                blocker == 'intercepted'
+                and intercept_testid in _KNOWN_NON_INTERACTIVE_OVERLAYS
+                and hit.get('hit_interactive') is False
+                and not await self._visible(self.page.locator('[role="dialog"], [role="alertdialog"], [role="menu"]'))
+                and await button.is_visible()
+                and await button.is_enabled()
+                and await button.get_attribute('aria-disabled') != 'true'
+            )
+            if not can_dom_click:
+                raise BrowserActionError('outcome_unknown', detail=await self._accept_detail(
+                    'accept_request_click_error', scope=scope, expected=url,
+                    expected_id=resolved, stage='click', error_type=type(trial_exc).__name__,
+                    **trial_diag,
+                )) from None
+            click_method = 'dom_click'
+
+        try:
+            await self._conversation_guard(scope, url, participants)
+            self._before_write()
+            if click_method == 'dom_click':
+                await button.evaluate('el => el.click()')
+            else:
+                await button.click()
+        except (BrowserActionError, BrowserBlocked, ValueError):
+            raise
         except Exception as exc:
             raise BrowserActionError('outcome_unknown', detail=await self._accept_detail(
                 'accept_request_click_error', scope=scope, expected=url,
                 expected_id=resolved, stage='click', error_type=type(exc).__name__,
+                click_method=click_method, **trial_diag,
             )) from None
 
         observed_evidence = {'observed': 'writable_composer'}
-        last_state = {'stage': 'observe'}
+        last_state = {'stage': 'observe', 'click_method': click_method, **trial_diag}
 
         async def accepted():
             # Accept can either promote/keep the thread open with a writable
@@ -199,8 +312,11 @@ class ControlsMixin:
             )
 
         await self._control_observe(accepted, on_timeout=on_timeout)
+        result_extra = {'click_method': click_method}
+        if trial_diag.get('intercept_testid'):
+            result_extra['intercept_testid'] = trial_diag['intercept_testid']
         return self._result('manage_conversation', conversation_id=resolved, operation='accept_request',
-                            observed=observed_evidence['observed'])
+                            observed=observed_evidence['observed'], **result_extra)
 
     @safe('read_failed')
     async def get_bookmarks(self, limit=20):

@@ -408,6 +408,12 @@ _DETAIL_LABELS = frozenset({"All", "Unread", "Direct", "Groups", "Requests", "em
 _DETAIL_OPERATIONS = frozenset({"accept_request", "mute", "unmute", "delete"})
 _DETAIL_REPLY_STATES = frozenset({"prompt", "composer_writable", "composer_readonly", "unknown"})
 _DETAIL_STAGES = frozenset({"setup", "pre_click", "click", "observe", "header_hydrating", "route_wait"})
+_DETAIL_CLICK_BLOCKERS = frozenset({"intercepted", "not_stable", "outside_viewport", "not_visible", "not_enabled", "other"})
+_DETAIL_CLICK_METHODS = frozenset({"native", "dom_click"})
+_DETAIL_HIT_TAGS = frozenset({
+    "div", "span", "section", "button", "a", "dialog", "main", "header", "footer",
+    "nav", "aside", "article", "form", "input", "textarea", "svg", "p", "ul", "li", "body", "html",
+})
 _ALLOWED_CONTROL_ROLES = frozenset({"button", "menuitem", "menuitemradio", "link", "tab"})
 _ALLOWED_UI_LABELS = frozenset({
     "Accept", "Delete", "Block", "Report", "Decline", "Allow", "Cancel",
@@ -674,6 +680,11 @@ _DETAIL_ALLOWLIST: dict[str, Any] = {
     "inverse": _fmt_enum(_DETAIL_CONTROLS),
     "reply_state": _fmt_enum(_DETAIL_REPLY_STATES),
     "stage": _fmt_enum(_DETAIL_STAGES),
+    "click_blocker": _fmt_enum(_DETAIL_CLICK_BLOCKERS),
+    "click_method": _fmt_enum(_DETAIL_CLICK_METHODS),
+    "intercept_testid": _normalize_testid,
+    "hit_tag": _fmt_enum(_DETAIL_HIT_TAGS),
+    "in_viewport": _fmt_bool,
     "error_type": _fmt_error_type,
     "prompt_controls": _fmt_controls,
     "dialog_controls": _fmt_controls,
