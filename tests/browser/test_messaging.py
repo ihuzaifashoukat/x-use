@@ -717,6 +717,11 @@ def test_format_detail_enforces_allowlist_and_drops_text_and_display_names():
         participants=["alice", "Display Name"],
         count=True,
         rows=2,
+        prompt_controls=["button:Accept", "button:Netra Runtime", "button:Delete"],
+        dialog_controls=["button:Cancel", "button:Bro wanted collab"],
+        reply_state="prompt",
+        stage="observe",
+        error_type="TimeoutError",
         testids=["dm-message-request-item-10:50", "invalid testid with spaces"],
         text="Private DM body",
         display_name="Netra Runtime",
@@ -728,9 +733,15 @@ def test_format_detail_enforces_allowlist_and_drops_text_and_display_names():
     assert "observed_ids=inbox:10-20|requests:10-50" in detail
     assert "participants=alice" in detail
     assert "rows=2" in detail
+    assert "prompt_controls=button:Accept,button:Delete" in detail
+    assert "dialog_controls=button:Cancel" in detail
+    assert "reply_state=prompt" in detail
+    assert "stage=observe" in detail
+    assert "error_type=TimeoutError" in detail
     assert "testids=dm-message-request-item-<id>" in detail
-    for forbidden in ("secret", "token", "private", "frag", "Member", "Netra", "Display", "Private DM", "cookie", "count=", "expected_id=", "invalid"):
+    for forbidden in ("secret", "token", "private", "frag", "Member", "Netra", "Display", "Private DM", "Bro", "cookie", "count=", "expected_id=", "invalid"):
         assert forbidden not in detail
+    assert "error_type=" not in _format_detail("x", error_type="Playwright call log: secret")
 
 
 @pytest.mark.asyncio

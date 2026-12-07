@@ -24,12 +24,13 @@ _MSG_OTHER = "44444444-4444-4444-8444-444444444444"
 _MSG_SENT = "55555555-5555-4555-8555-555555555555"
 
 
-def request_spa_document(*, has_other=True, duplicate_request=False, selection="all"):
+def request_spa_document(*, has_other=True, duplicate_request=False, selection="all", accept_mode="promote"):
     """Contract fixture for shadow-DOM /i/chat with inbox, requests, optional other, and conversation panel."""
     config = json.dumps({
         "hasOther": has_other,
         "duplicateRequest": duplicate_request,
         "selection": selection,
+        "acceptMode": accept_mode,
         "sentUuid": _MSG_SENT,
         "threads": {
             "10-20": {
@@ -134,24 +135,48 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
         if(selectedId&&cfg.threads[selectedId]){
           const t=cfg.threads[selectedId];
           const view=document.createElement('section');view.dataset.testid='dm-conversation-panel';
+          const content=document.createElement('div');content.dataset.testid='dm-conversation-content';
+          const dropOverlay=document.createElement('div');dropOverlay.dataset.testid='dm-file-drop-overlay';dropOverlay.textContent='.';
+          const headerLayer=document.createElement('div');headerLayer.dataset.testid='dm-conversation-header-layer';
           const header=document.createElement('header');header.dataset.testid='dm-conversation-header';
+          const uname=document.createElement('span');uname.dataset.testid='dm-conversation-username';
           const link=document.createElement('a');link.href='https://x.com/'+t.handle;link.textContent='@'+t.handle;
-          header.append(link);view.append(header);
-          const historyBox=document.createElement('div');historyBox.id='history';
+          uname.append(link);
+          const moreBtn=document.createElement('button');moreBtn.dataset.testid='dm-conversation-more-button';moreBtn.textContent='More';
+          header.append(uname,moreBtn);headerLayer.append(header);
+          const listContainer=document.createElement('div');listContainer.dataset.testid='dm-message-list-container';
+          const msgList=document.createElement('div');msgList.dataset.testid='dm-message-list';
+          const historyBox=document.createElement('div');historyBox.dataset.testid='dm-message-scroller';historyBox.id='history';
           for(const msg of t.messages) historyBox.append(makeRow(msg).wrap);
-          view.append(historyBox);
+          msgList.append(historyBox);listContainer.append(msgList);
+          content.append(dropOverlay,headerLayer,listContainer);
           if(t.pending){
             const prompt=document.createElement('section');prompt.dataset.testid='dm-message-request-prompt';
             const accept=document.createElement('button');accept.dataset.testid='dm-message-request-accept-button';accept.textContent='Accept';
+            const delBtn=document.createElement('button');delBtn.textContent='Delete';
+            const blkBtn=document.createElement('button');blkBtn.textContent='Block';
+            const decoyBtn=document.createElement('button');decoyBtn.textContent='Private Sender Label';
             accept.onclick=()=>{
               document.documentElement.dataset.acceptClicks=String(Number(document.documentElement.dataset.acceptClicks||0)+1);
+              if(cfg.acceptMode==='no_op'){return;}
+              if(cfg.acceptMode==='confirm_dialog'){
+                const dlg=document.createElement('div');dlg.setAttribute('role','dialog');dlg.dataset.testid='dm-accept-confirm-sheet';
+                dlg.innerHTML='<button>Accept</button><button>Cancel</button><button>Secret Dialog Text</button>';
+                shadow.append(dlg);return;
+              }
               t.pending=false;
+              if(cfg.acceptMode==='stay_writable'){render();return;}
               t.folder='inbox';
               folder='inbox';
-              history.replaceState(null,'','/i/chat/'+selectedId);
+              if(cfg.acceptMode==='main_inbox'){
+                selectedId=null;
+                history.replaceState(null,'','/i/chat');
+              }else{
+                history.replaceState(null,'','/i/chat/'+selectedId);
+              }
               render();
             };
-            prompt.append(accept);view.append(prompt);
+            prompt.append(accept,delBtn,blkBtn,decoyBtn);content.append(prompt);
           }else{
             const composer=document.createElement('textarea');composer.dataset.testid='dm-composer-textarea';
             const controls=document.createElement('div');
@@ -174,8 +199,9 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
               }
             };
             composer.addEventListener('input',drawControls);drawControls();
-            view.append(composer,controls);
+            content.append(composer,controls);
           }
+          view.append(content);
           shadow.querySelector('#detail').append(view);
         }
       };
@@ -340,3 +366,56 @@ async def test_unread_filter_switches_explicitly_to_all_and_reports_switch_in_de
     assert exc.value.reason == "conversation_mismatch"
     assert "switched_from_unread=True" in exc.value.detail
     assert "observed_ids=inbox:10-20|requests:10-50,10-51|other:10-60" in exc.value.detail
+
+
+@pytest.mark.parametrize("accept_mode,expected_observed", [
+    ("stay_writable", "writable_composer"),
+    ("main_inbox", "main_inbox_row"),
+])
+async def test_accept_request_observes_in_place_composer_or_main_inbox_row(app, accept_mode, expected_observed):
+    app.document("/i/chat", request_spa_document(accept_mode=accept_mode))
+    await app.page.goto("https://x.com/i/chat")
+    accepted = await app.adapter.manage_conversation("10-50", "accept_request")
+    assert accepted["success"] is True
+    assert accepted["evidence"]["observed"] == expected_observed
+    assert await app.page.locator("html").get_attribute("data-accept-clicks") == "1"
+    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
+
+
+async def test_accept_request_timeout_reports_prompt_testids_and_allowlisted_controls(app):
+    app.adapter.action_confirmation_timeout_ms = 250
+    try:
+        app.document("/i/chat", request_spa_document(accept_mode="no_op"))
+        await app.page.goto("https://x.com/i/chat")
+        with pytest.raises(BrowserActionError) as exc:
+            await app.adapter.manage_conversation("10-50", "accept_request")
+    finally:
+        app.adapter.action_confirmation_timeout_ms = 15000
+    assert exc.value.reason == "outcome_unknown"
+    detail = exc.value.detail
+    assert "check=accept_request_observe_timeout" in detail
+    assert "url=https://x.com/i/chat/requests/10-50" in detail
+    assert "request_folder=requests" in detail
+    assert "reply_state=prompt" in detail
+    assert "prompt_controls=button:Accept,button:Delete,button:Block" in detail
+    assert "testids=dm-message-request-prompt,dm-message-request-accept-button" in detail
+    assert "Private Sender Label" not in detail
+
+
+async def test_accept_request_dialog_timeout_reports_dialog_controls_and_testids(app):
+    app.adapter.action_confirmation_timeout_ms = 250
+    try:
+        app.document("/i/chat", request_spa_document(accept_mode="confirm_dialog"))
+        await app.page.goto("https://x.com/i/chat")
+        with pytest.raises(BrowserActionError) as exc:
+            await app.adapter.manage_conversation("10-50", "accept_request")
+    finally:
+        app.adapter.action_confirmation_timeout_ms = 15000
+    assert exc.value.reason == "outcome_unknown"
+    detail = exc.value.detail
+    assert "check=accept_request_observe_timeout" in detail
+    assert "dialog_count=1" in detail
+    assert "dialog_controls=button:Accept,button:Cancel" in detail
+    assert "dm-accept-confirm-sheet" in detail
+    assert "Secret Dialog Text" not in detail
+    assert "Private Sender Label" not in detail

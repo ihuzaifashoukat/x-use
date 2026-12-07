@@ -380,6 +380,10 @@ def _profile_handle(href: str | None) -> str | None:
     return handle if handle not in _NON_PROFILE_ROUTES else None
 
 
+_TESTID_PROMPT_PRIORITY = re.compile(
+    r"(?:request|prompt|accept|decline|delete|block|report|footer|composer|send|dialog|sheet|confirm|toast)",
+    re.I,
+)
 _TESTID_PRIORITY = re.compile(
     r"(?:dm|chat|conv|message|request|dialog|menu|toast|composer|header|inbox|pin|passcode)",
     re.I,
@@ -396,11 +400,25 @@ _SAFE_DIGITS = re.compile(r"[0-9]{1,30}\Z")
 _SAFE_HANDLE_VALUE = re.compile(r"[A-Za-z0-9_]{1,15}\Z")
 _SAFE_POPUP_ID = re.compile(r"[A-Za-z0-9_:-]{1,80}\Z")
 _SAFE_ROUTE_PATH = re.compile(r"/[A-Za-z0-9_./-]{0,160}\Z")
+_SAFE_ERROR_TYPE = re.compile(r"[A-Za-z][A-Za-z0-9]{0,39}(?:Error|Exception)\Z")
 _DETAIL_FOLDERS = frozenset({"inbox", "requests", "other", "none"})
 _DETAIL_SEARCH_FOLDERS = frozenset({"inbox", "requests", "other"})
 _DETAIL_ARIA = frozenset({"true", "false", "mixed", "none"})
 _DETAIL_LABELS = frozenset({"All", "Unread", "Direct", "Groups", "Requests", "empty", "other"})
 _DETAIL_OPERATIONS = frozenset({"accept_request", "mute", "unmute", "delete"})
+_DETAIL_REPLY_STATES = frozenset({"prompt", "composer_writable", "composer_readonly", "unknown"})
+_DETAIL_STAGES = frozenset({"setup", "pre_click", "click", "observe", "header_hydrating", "route_wait"})
+_ALLOWED_CONTROL_ROLES = frozenset({"button", "menuitem", "menuitemradio", "link", "tab"})
+_ALLOWED_UI_LABELS = frozenset({
+    "Accept", "Delete", "Block", "Report", "Decline", "Allow", "Cancel",
+    "Dismiss", "Confirm", "Continue", "Next", "Back", "More", "Send",
+    "Close", "OK", "Okay", "Yes", "No", "Leave", "Remove",
+    "Accept request", "Delete conversation", "Delete request",
+    "Block user", "Report conversation", "Message Requests",
+    "More options", "Conversation options", "Start chat", "Learn more",
+    "Mute", "Unmute", "Mute notifications", "Unmute notifications",
+})
+_ALLOWED_UI_LABELS_LOWER = {label.lower(): label for label in _ALLOWED_UI_LABELS}
 _DETAIL_CONTROLS = frozenset({
     "bookmark", "removeBookmark", "unlike", "like", "unretweet", "retweet",
     "unretweetConfirm", "all", "unread", "requests", "other",
@@ -547,11 +565,36 @@ def _fmt_bool(value: Any) -> str | None:
     return str(value) if type(value) is bool else None
 
 
-def _fmt_testids(value: Any) -> str | None:
+def _fmt_testids(value: Any, *, max_items: int = 12, max_chars: int = 240) -> str | None:
     if not isinstance(value, (list, tuple)):
         return None
-    safe = [norm for item in value if (norm := _normalize_testid(item))][:12]
-    return ",".join(safe)[:240] if safe else None
+    safe = [norm for item in value if (norm := _normalize_testid(item))][:max_items]
+    return ",".join(safe)[:max_chars] if safe else None
+
+
+def _fmt_controls(value: Any) -> str | None:
+    if not isinstance(value, (list, tuple)):
+        return None
+    safe: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, str) or ":" not in item:
+            continue
+        role, _, label = item.partition(":")
+        role = role.strip().lower()
+        canonical = _ALLOWED_UI_LABELS_LOWER.get(label.strip().lower())
+        if role in _ALLOWED_CONTROL_ROLES and canonical:
+            token = f"{role}:{canonical}"
+            if token not in seen:
+                seen.add(token)
+                safe.append(token)
+        if len(safe) >= 8:
+            break
+    return ",".join(safe) if safe else None
+
+
+def _fmt_error_type(value: Any) -> str | None:
+    return value if isinstance(value, str) and _SAFE_ERROR_TYPE.fullmatch(value) else None
 
 
 def _fmt_enum(allowed: frozenset[str]):
@@ -629,12 +672,25 @@ _DETAIL_ALLOWLIST: dict[str, Any] = {
     "observed_label": _fmt_enum(_DETAIL_LABELS),
     "operation": _fmt_enum(_DETAIL_OPERATIONS),
     "inverse": _fmt_enum(_DETAIL_CONTROLS),
+    "reply_state": _fmt_enum(_DETAIL_REPLY_STATES),
+    "stage": _fmt_enum(_DETAIL_STAGES),
+    "error_type": _fmt_error_type,
+    "prompt_controls": _fmt_controls,
+    "dialog_controls": _fmt_controls,
     "popup_id": _fmt_popup_id,
     "testids": _fmt_testids,
 }
 
 
-def _format_detail(check: str, *, url: Any = None, **fields: Any) -> str:
+def _format_detail(
+    check: str,
+    *,
+    url: Any = None,
+    max_len: int = 600,
+    max_testids: int = 12,
+    max_testid_chars: int = 240,
+    **fields: Any,
+) -> str:
     """Format strictly allowlisted diagnostic fields; drop unknown keys and invalid values."""
     safe_check = check if isinstance(check, str) and _SAFE_CHECK.fullmatch(check) else "unknown"
     parts = [f"check={safe_check}"]
@@ -645,14 +701,17 @@ def _format_detail(check: str, *, url: Any = None, **fields: Any) -> str:
     for key, value in fields.items():
         if value is None:
             continue
-        sanitizer = _DETAIL_ALLOWLIST.get(key)
-        if sanitizer is None:
-            continue
-        rendered = sanitizer(value)
+        if key == "testids":
+            rendered = _fmt_testids(value, max_items=max_testids, max_chars=max_testid_chars)
+        else:
+            sanitizer = _DETAIL_ALLOWLIST.get(key)
+            if sanitizer is None:
+                continue
+            rendered = sanitizer(value)
         if rendered is None:
             continue
         parts.append(f"{key}={rendered}")
-    return "; ".join(parts)[:600]
+    return "; ".join(parts)[:max_len]
 
 
 def _safe_dom_errors(reason: str):
@@ -685,8 +744,14 @@ class MessagingMixin:
                 return True
         return False
 
-    async def _root_testids(self, root: Any = None, limit: int = 12) -> list[str]:
-        """Collect bounded, visible data-testid values at a checked root."""
+    async def _root_testids(
+        self,
+        root: Any = None,
+        limit: int = 12,
+        *,
+        include_dialogs: bool = False,
+    ) -> list[str]:
+        """Collect bounded, visible data-testid values at a checked root, prompt/footer first."""
         target = root if root is not None else self.page
         raw: list[str] = []
         try:
@@ -709,13 +774,35 @@ class MessagingMixin:
                         if (!node.getClientRects().length || ['hidden','collapse'].includes(getComputedStyle(node).visibility)) continue;
                         const id = node.getAttribute('data-testid');
                         if (id) out.push(id);
-                        if (out.length >= 200) break;
+                        if (out.length >= 250) break;
                       }
                       return out;
                     }"""
                 )
                 if isinstance(found, list):
                     raw.extend(found)
+                if include_dialogs and root is not None:
+                    dlg_loc = self.page.locator('[role="dialog"], [role="alertdialog"], [data-testid="toast"]')
+                    dlg_ids = await dlg_loc.evaluate_all(
+                        """nodes => {
+                          const out = [];
+                          const vis = el => !!el.getClientRects().length && !['hidden','collapse'].includes(getComputedStyle(el).visibility);
+                          for (const node of nodes) {
+                            if (!vis(node)) continue;
+                            const own = node.getAttribute('data-testid');
+                            if (own) out.push(own);
+                            for (const child of node.querySelectorAll('[data-testid]')) {
+                              if (!vis(child)) continue;
+                              const id = child.getAttribute('data-testid');
+                              if (id) out.push(id);
+                              if (out.length >= 60) break;
+                            }
+                          }
+                          return out;
+                        }"""
+                    )
+                    if isinstance(dlg_ids, list):
+                        raw.extend(dlg_ids)
             else:
                 count = await locator.count()
                 for i in range(min(count, 50)):
@@ -726,7 +813,8 @@ class MessagingMixin:
                             raw.append(tid)
         except Exception:
             pass
-        prioritized: list[str] = []
+        prompt_priority: list[str] = []
+        dm_priority: list[str] = []
         other: list[str] = []
         seen: set[str] = set()
         for value in raw:
@@ -734,11 +822,63 @@ class MessagingMixin:
             if not norm or norm in seen:
                 continue
             seen.add(norm)
-            if _TESTID_PRIORITY.search(norm):
-                prioritized.append(norm)
+            if _TESTID_PROMPT_PRIORITY.search(norm):
+                prompt_priority.append(norm)
+            elif _TESTID_PRIORITY.search(norm):
+                dm_priority.append(norm)
             else:
                 other.append(norm)
-        return (prioritized + other)[:limit]
+        return (prompt_priority + dm_priority + other)[:limit]
+
+    async def _allowlisted_controls(self, root: Any, limit: int = 8) -> list[str]:
+        """Collect normalized ARIA role:label pairs matching the UI-label allowlist only."""
+        selector = 'button, [role="button"], [role="menuitem"], [role="menuitemradio"], a[href]'
+        entries: list[tuple[str, str]] = []
+        try:
+            locator = root.locator(selector)
+            if hasattr(locator, "evaluate_all"):
+                found = await locator.evaluate_all(
+                    """nodes => {
+                      const out = [];
+                      for (const node of nodes) {
+                        if (!node.getClientRects().length || ['hidden','collapse'].includes(getComputedStyle(node).visibility)) continue;
+                        const tag = node.tagName.toLowerCase();
+                        const role = (node.getAttribute('role') || (tag === 'a' ? 'link' : 'button')).toLowerCase();
+                        const aria = (node.getAttribute('aria-label') || '').trim();
+                        const text = (node.innerText || '').replace(/\\s+/g, ' ').trim();
+                        out.push([role, aria || text]);
+                        if (out.length >= 40) break;
+                      }
+                      return out;
+                    }"""
+                )
+                if isinstance(found, list):
+                    for item in found:
+                        if isinstance(item, list) and len(item) == 2:
+                            entries.append((str(item[0]), str(item[1])))
+            else:
+                count = await locator.count()
+                for i in range(min(count, 40)):
+                    node = locator.nth(i)
+                    if not await node.is_visible():
+                        continue
+                    role = (await node.get_attribute("role") or "button").lower()
+                    label = (await node.get_attribute("aria-label") or await node.inner_text() or "").strip()
+                    entries.append((role, re.sub(r"\s+", " ", label)))
+        except Exception:
+            pass
+        result: list[str] = []
+        seen: set[str] = set()
+        for role, label in entries:
+            canonical = _ALLOWED_UI_LABELS_LOWER.get(label.lower())
+            if role in _ALLOWED_CONTROL_ROLES and canonical:
+                token = f"{role}:{canonical}"
+                if token not in seen:
+                    seen.add(token)
+                    result.append(token)
+            if len(result) >= limit:
+                break
+        return result
 
     async def _dom_detail(
         self,
@@ -747,16 +887,26 @@ class MessagingMixin:
         root: Any = None,
         include_folder: bool = True,
         include_testids: bool = True,
+        max_len: int = 600,
+        max_testids: int = 12,
+        max_testid_chars: int = 240,
         **fields: Any,
     ) -> str:
         extra = dict(fields)
         if include_folder and "request_folder" not in extra:
             extra["request_folder"] = self._request_folder() or "none"
         if include_testids and "testids" not in extra:
-            testids = await self._root_testids(root)
+            testids = await self._root_testids(root, limit=max_testids)
             if testids:
                 extra["testids"] = testids
-        return _format_detail(check, url=getattr(self.page, "url", ""), **extra)
+        return _format_detail(
+            check,
+            url=getattr(self.page, "url", ""),
+            max_len=max_len,
+            max_testids=max_testids,
+            max_testid_chars=max_testid_chars,
+            **extra,
+        )
 
     async def _dom_error(
         self,
@@ -1675,11 +1825,13 @@ class MessagingMixin:
         if len(prompts) > 1 or len(composers) > 1 or (prompts and composers):
             raise await self._dom_error("unsupported_dom", "conversation_reply_state_conflict", root=scope, prompts=len(prompts), composers=len(composers))
         if prompts:
-            await self._one(
-                prompts[0].locator('[data-testid="dm-message-request-accept-button"]'),
-                check="conversation_reply_state_accept_button",
-                root=prompts[0],
-            )
+            accept_buttons = await self._visible(prompts[0].locator('[data-testid="dm-message-request-accept-button"]'))
+            if len(accept_buttons) != 1:
+                raise await self._dom_error(
+                    "unsupported_dom", "conversation_reply_state_accept_button", root=prompts[0],
+                    visible_count=len(accept_buttons),
+                    prompt_controls=await self._allowlisted_controls(prompts[0]),
+                )
             return {"acceptance_required": True, "can_reply": False,
                     "reply_state_source": "visible_request_prompt"}
         if composers:
