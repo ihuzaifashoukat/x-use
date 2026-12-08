@@ -50,7 +50,7 @@ def _send_diagnostics(error) -> Optional[Dict[str, Any]]:
         return None
     version, stage = source.get("schema_version"), source.get("stage")
     if (type(version) is not int or version != 1 or type(stage) is not str
-            or stage not in ("route_changed", "confirmation_timeout")):
+            or stage not in ("route_changed", "confirmation_timeout", "click_dispatch_error")):
         return None
     safe = {"schema_version": 1, "stage": stage}
     if type(source.get("observer_armed")) is bool:
@@ -90,6 +90,8 @@ def guard(fn):
                 value = getattr(e, field, None)
                 if value is not None:
                     result["error"][field] = value
+            if isinstance(e, BrowserSessionError) and isinstance(e.detail, str) and e.detail:
+                result["error"]["detail"] = ex.sanitize_text(e.detail)
             diagnostics = _send_diagnostics(e)
             if diagnostics is not None:
                 result["error"]["diagnostics"] = diagnostics
@@ -98,6 +100,12 @@ def guard(fn):
                     "Do not resend. Keep this browser session open and inspect the intended "
                     "conversation with get_conversation. Reconcile this action ID only after "
                     "observing whether the exact message was sent."
+                )
+            if isinstance(e, BrowserActionError) and e.reason == "acceptance_required":
+                result["error"]["recovery"] = (
+                    "This conversation is a message request that must be accepted before replying. "
+                    "Stopped before any composer or send action; accept it with "
+                    "manage_conversation(operation='accept_request') and then approve the draft again."
                 )
             if isinstance(e, BrowserSessionError) and getattr(e, "reason", None) == "session_expired":
                 result["error"]["recovery"] = "Close the session and refresh cookies if needed. Restart the MCP server if its browser disconnected, then resume account actions."
@@ -363,7 +371,12 @@ def register_tools(server, ctx: Ctx) -> None:
                 record_outcome("executed", original_error=e)
             elif uses_playwright(ctx) and action_id:
                 record = ctx.safety_store.reference(draft.account, action_id) if ctx.safety_store else None
-                record_outcome("executed" if record and record["status"] == "succeeded" else "uncertain", original_error=e)
+                status = (
+                    "executed" if record and record["status"] == "succeeded"
+                    else "pending" if record and record["status"] == "failed"
+                    else "uncertain"
+                )
+                record_outcome(status, original_error=e)
             elif uses_playwright(ctx):
                 # Preflight/budget denial occurred before a write reservation.
                 # Keep the exact reviewed draft available after recovery.

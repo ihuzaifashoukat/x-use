@@ -195,12 +195,24 @@ async def test_native_modern_redirect_after_click_is_uncertain(app):
     await assert_disposed(app)
 
 
-async def test_native_modern_existing_human_draft_is_preserved(app):
-    await load_chat(app, draft="Human draft")
+async def test_native_modern_prefilled_identical_draft_is_reused(app):
+    await load_chat(app, draft=PAYLOAD)
+    result = await app.adapter.send_message("@alice", PAYLOAD)
+    assert result["success"] and result["message_id"] == NEW_ID
+    assert result["reused_draft"] is True
+    assert await app.clicks() == 1
+    assert await app.page.locator("textarea").input_value() == ""
+    snapshot = await app.adapter._message_snapshot(await app.adapter._conversation_scope())
+    assert snapshot[-1]["text"] == PAYLOAD
+    await assert_disposed(app)
+
+
+async def test_native_modern_different_draft_is_preserved_and_never_sent(app):
+    await load_chat(app, draft="Old draft")
     with pytest.raises(BrowserActionError) as failure:
         await app.adapter.send_message("@alice", PAYLOAD)
     assert failure.value.reason == "composer_not_empty" and await app.clicks() == 0
-    assert await app.page.locator('textarea').input_value() == "Human draft"
+    assert await app.page.locator("textarea").input_value() == "Old draft"
 
 
 @pytest.mark.parametrize("recipient", ["@alice", CHAT_URL])

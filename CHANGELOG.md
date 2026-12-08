@@ -10,6 +10,39 @@ project follows [semantic versioning](https://semver.org/). See
 
 ## [Unreleased]
 
+### Fixed
+
+- Opening a conversation by numeric ID on `/i/chat` now searches the native
+  Requests and Other request folders when the row is not in the main inbox,
+  and searches back into the main inbox from a request folder (for example
+  after accepting a request). `get_conversation`, `get_conversation_controls`,
+  `manage_conversation` (`accept_request`) and `send_message` work on message
+  requests by ID without reloading the unlocked chat session. Sending to an
+  unaccepted request returns `acceptance_required` before any composer or send
+  action, leaving the draft `pending` instead of `uncertain` so it can be
+  approved after accepting. `conversation_mismatch` and `unsupported_dom`
+  errors now carry an allowlisted `detail` identifying the failed check, route
+  and observed DOM state.
+- `send_message` reuses a draft X restored in the DM composer only when it
+  matches the reply exactly. Any other draft stays in place and the send stops
+  with `composer_not_empty`, as before. The composer text is checked again
+  just before the Send click.
+- An error raised by the Send click itself now returns `send_unconfirmed`
+  (diagnostics stage `click_dispatch_error`) instead of `outcome_unknown`,
+  because the click may already have reached X.
+- Note: in the default headless browser window (no explicit viewport set), X
+  rendered its narrow layout with `BottomBar` overlapping the request prompt;
+  `accept_request` scrolls the button into view and falls back to a verified
+  DOM click when intercepted only by `BottomBar` or known non-interactive
+  overlays, in case a desktop viewport is preferred in a follow-up.
+- Chat embed waits (`_wait_messaging_view`, `_open_inbox`, conversation open
+  and folder switches) now detect X's `xchatEmbedLoadError` instead of waiting
+  out the 60 s timeout, attempt at most two recoveries per call (clicking a
+  visible button inside the error element with chrome-safe fallback, or
+  reloading the page, raising `pin_required` if reload drops the unlocked
+  state), and return `chat_unavailable` with sanitized `embed_error` text
+  (<=120 chars from the error element only) when the error persists.
+
 ## [3.3.0] - 2026-11-16
 
 Quote posts, a cookie import that tolerates full Cookie-Editor exports, Playwright

@@ -7,25 +7,224 @@ import asyncio
 import re
 from contextlib import asynccontextmanager
 
-from .errors import BrowserActionError
-from .messaging import _safe_dom_errors as safe, _HEADER, _REQUEST_PROMPT, conversation_url
+from .errors import BrowserActionError, BrowserBlocked
+from .messaging import (
+    _CONVERSATION,
+    _HEADER,
+    _REQUEST_PROMPT,
+    _safe_dom_errors as safe,
+    conversation_url,
+)
 
 
 class ControlsMixin:
-    async def _control_one(self, locator, reason='unsupported_dom'):
-        if await locator.count() != 1 or not await locator.is_visible():
+    async def _control_one(self, locator, reason='unsupported_dom', *, check='control_one',
+                           root=None, expected=None, expected_handle=None, include_folder=True):
+        count = await locator.count()
+        visible = await locator.is_visible() if count == 1 else False
+        if count != 1 or not visible:
+            if reason in ('unsupported_dom', 'conversation_mismatch'):
+                raise await self._dom_error(
+                    reason, check, root=root, expected=expected, expected_handle=expected_handle,
+                    include_folder=include_folder, count=count, visible=visible if count == 1 else None,
+                )
             raise BrowserActionError(reason)
         return locator
 
-    async def _control_observe(self, predicate):
+    async def _control_observe(self, predicate, *, on_timeout=None):
         deadline = asyncio.get_running_loop().time() + self.action_confirmation_timeout_ms / 1000
         while True:
             await self.check_blocked()
             if await predicate():
                 return
             if asyncio.get_running_loop().time() >= deadline:
-                raise BrowserActionError('outcome_unknown')
+                detail = await on_timeout() if on_timeout is not None else ''
+                raise BrowserActionError('outcome_unknown', detail=detail)
             await asyncio.sleep(.1)
+
+    async def _accept_detail(self, check, *, scope=None, expected=None, expected_id=None, **fields):
+        extra = dict(fields)
+        prompt_controls = []
+        dialog_controls = []
+        target_scope = scope
+        try:
+            if target_scope is None:
+                roots = await self._visible(self.page.locator(_CONVERSATION))
+                target_scope = roots[0] if len(roots) == 1 else self.page
+            prompts = await self._visible(target_scope.locator(_REQUEST_PROMPT))
+            if prompts:
+                prompt_controls = await self._allowlisted_controls(prompts[0])
+            else:
+                prompt_controls = await self._allowlisted_controls(target_scope)
+            dialogs = await self._visible(self.page.locator('[role="dialog"], [role="alertdialog"]'))
+            extra.setdefault('dialog_count', len(dialogs))
+            for dialog in dialogs[:2]:
+                dialog_controls.extend(await self._allowlisted_controls(dialog))
+        except Exception:
+            pass
+        if prompt_controls:
+            extra['prompt_controls'] = prompt_controls
+        if dialog_controls:
+            extra['dialog_controls'] = dialog_controls
+        testids = await self._root_testids(target_scope, limit=20, include_dialogs=True)
+        if testids:
+            extra['testids'] = testids
+        return await self._dom_detail(
+            check,
+            root=target_scope,
+            expected=expected,
+            expected_id=expected_id,
+            include_testids=False,
+            max_len=800,
+            max_testids=20,
+            max_testid_chars=360,
+            **extra,
+        )
+
+    async def _manage_accept_request(self, conversation_id):
+        try:
+            with self._embed_recovery_scope():
+                scope, url, resolved = await self._open_conversation(conversation_id)
+            participants = await self._wait_participants(scope)
+            if await self._visible(self.page.get_by_test_id('toast')):
+                raise BrowserActionError('unsupported_dom', detail=await self._accept_detail(
+                    'manage_conversation_toast_present', scope=scope, expected=url,
+                    expected_id=resolved, operation='accept_request', stage='setup',
+                ))
+        except (BrowserActionError, BrowserBlocked, ValueError):
+            raise
+        except Exception as exc:
+            raise BrowserActionError('outcome_unknown', detail=await self._accept_detail(
+                'accept_request_setup_error', stage='setup', error_type=type(exc).__name__,
+            )) from None
+
+        try:
+            await self._conversation_reply_state(scope)
+            prompts = await self._visible(scope.locator(_REQUEST_PROMPT))
+            if len(prompts) != 1:
+                raise BrowserActionError('feature_unavailable', detail=await self._accept_detail(
+                    'accept_request_prompt_missing', scope=scope, expected=url,
+                    expected_id=resolved, prompts=len(prompts), stage='pre_click',
+                ))
+            prompt = prompts[0]
+            accept_buttons = await self._visible(prompt.locator('[data-testid="dm-message-request-accept-button"]'))
+            if len(accept_buttons) != 1:
+                raise BrowserActionError('unsupported_dom', detail=await self._accept_detail(
+                    'accept_request_button', scope=prompt, expected=url,
+                    expected_id=resolved, visible_count=len(accept_buttons), stage='pre_click',
+                ))
+            button = accept_buttons[0]
+            if not await button.is_enabled() or await button.get_attribute('aria-disabled') == 'true':
+                raise BrowserActionError('feature_unavailable', detail=await self._accept_detail(
+                    'accept_request_button_disabled', scope=prompt, expected=url,
+                    expected_id=resolved, stage='pre_click',
+                ))
+            await self._conversation_guard(scope, url, participants)
+        except (BrowserActionError, BrowserBlocked, ValueError):
+            raise
+        except Exception as exc:
+            raise BrowserActionError('outcome_unknown', detail=await self._accept_detail(
+                'accept_request_preclick_error', scope=scope, expected=url,
+                expected_id=resolved, stage='pre_click', error_type=type(exc).__name__,
+            )) from None
+
+        click_method, trial_diag, trial_exc = await self._prepare_chrome_safe_click(
+            button, timeout_ms=self.action_confirmation_timeout_ms,
+        )
+        if click_method is None:
+            raise BrowserActionError('outcome_unknown', detail=await self._accept_detail(
+                'accept_request_click_error', scope=scope, expected=url,
+                expected_id=resolved, stage='click', error_type=type(trial_exc).__name__,
+                **trial_diag,
+            )) from None
+
+        try:
+            await self._conversation_guard(scope, url, participants)
+            self._before_write()
+            await self._execute_chrome_safe_click(button, click_method)
+        except (BrowserActionError, BrowserBlocked, ValueError):
+            raise
+        except Exception as exc:
+            raise BrowserActionError('outcome_unknown', detail=await self._accept_detail(
+                'accept_request_click_error', scope=scope, expected=url,
+                expected_id=resolved, stage='click', error_type=type(exc).__name__,
+                click_method=click_method, **trial_diag,
+            )) from None
+
+        observed_evidence = {'observed': 'writable_composer'}
+        last_state = {'stage': 'observe', 'click_method': click_method, **trial_diag}
+
+        async def accepted():
+            # Accept can either promote/keep the thread open with a writable
+            # composer, or return to the main inbox list with the row present.
+            if self._inbox_path() == '/i/chat':
+                prompt_visible = bool(await self._visible(self.page.locator(_REQUEST_PROMPT)))
+                matching, _, _ = await self._scan_folder_links(
+                    self.page,
+                    url='https://x.com/i/chat/' + resolved,
+                    conversation_id=resolved,
+                    numeric_id=False,
+                    folder='inbox',
+                )
+                last_state.update(
+                    stage='route_wait',
+                    reply_state='prompt' if prompt_visible else 'unknown',
+                    match_count=len(matching),
+                )
+                if not prompt_visible and len(matching) == 1:
+                    observed_evidence['observed'] = 'main_inbox_row'
+                    return True
+                return False
+            try:
+                current_url, current_id = conversation_url(self.page.url)
+            except ValueError:
+                raise BrowserActionError('conversation_mismatch', detail=await self._accept_detail(
+                    'accept_request_invalid_url', expected=url, expected_id=resolved, stage='observe',
+                )) from None
+            allowed = {url}
+            if url.startswith('https://x.com/i/chat/requests/'):
+                allowed.add('https://x.com/i/chat/' + resolved)
+            if current_url not in allowed or current_id != resolved:
+                raise BrowserActionError('conversation_mismatch', detail=await self._accept_detail(
+                    'accept_request_route_mismatch', expected=url, expected_id=resolved,
+                    actual_id=current_id, allowed=sorted(allowed), stage='observe',
+                ))
+            try:
+                current_scope = await self._conversation_scope()
+                await self._conversation_guard(current_scope, current_url, participants)
+                state = await self._conversation_reply_state(current_scope)
+            except BrowserActionError as exc:
+                if exc.reason == 'recipient_unverified':
+                    last_state.update(stage='header_hydrating', reply_state='unknown')
+                    return False
+                raise
+            except BrowserBlocked:
+                raise
+            except Exception as exc:
+                last_state.update(stage='observe', error_type=type(exc).__name__)
+                return False
+            last_state.update(
+                stage='observe',
+                reply_state=(
+                    'prompt' if state['acceptance_required'] is True
+                    else 'composer_writable' if state['can_reply'] is True
+                    else 'composer_readonly' if state['acceptance_required'] is False
+                    else 'unknown'
+                ),
+            )
+            return state['acceptance_required'] is False and state['can_reply'] is True
+
+        async def on_timeout():
+            return await self._accept_detail(
+                'accept_request_observe_timeout', expected=url, expected_id=resolved, **last_state,
+            )
+
+        await self._control_observe(accepted, on_timeout=on_timeout)
+        result_extra = {'click_method': click_method}
+        if trial_diag.get('intercept_testid'):
+            result_extra['intercept_testid'] = trial_diag['intercept_testid']
+        return self._result('manage_conversation', conversation_id=resolved, operation='accept_request',
+                            observed=observed_evidence['observed'], **result_extra)
 
     @safe('read_failed')
     async def get_bookmarks(self, limit=20):
@@ -39,7 +238,7 @@ class ControlsMixin:
             await self.check_blocked()
             route = self.page.url.rstrip('/')
             if route not in ('https://x.com/i/bookmarks', 'https://x.com/i/history'):
-                raise BrowserActionError('unsupported_dom')
+                raise await self._dom_error('unsupported_dom', 'bookmarks_unexpected_route', expected='https://x.com/i/bookmarks', include_folder=False)
             if route == 'https://x.com/i/history':
                 if (await tab.count() == 1 and await tab.is_visible() and
                         await tab.get_attribute('aria-selected') == 'true' and
@@ -47,20 +246,22 @@ class ControlsMixin:
                     break
                 # A hydrated, explicitly unselected tab is a different view.
                 if await tab.count() == 1 and await tab.get_attribute('aria-selected') == 'false':
-                    raise BrowserActionError('unsupported_dom')
+                    raise await self._dom_error('unsupported_dom', 'bookmarks_tab_unselected', expected='https://x.com/i/history', aria_selected='false', include_folder=False)
             elif await self._visible(self.page.get_by_test_id('tweet')) or await self._visible(empty):
                 break
             if asyncio.get_running_loop().time() >= deadline:
-                raise BrowserActionError('unsupported_dom')
+                raise await self._dom_error('unsupported_dom', 'bookmarks_wait_timeout', expected='https://x.com/i/bookmarks', include_folder=False)
             await asyncio.sleep(.1)
 
         async def verify_view():
             if self.page.url.rstrip('/') != route:
-                raise BrowserActionError('unsupported_dom')
+                raise await self._dom_error('unsupported_dom', 'bookmarks_route_changed', expected=route, include_folder=False)
             if route == 'https://x.com/i/history':
-                await self._control_one(tab)
-                if await tab.get_attribute('aria-selected') != 'true' or await tab.get_attribute('href') != '/i/history':
-                    raise BrowserActionError('unsupported_dom')
+                await self._control_one(tab, check='bookmarks_history_tab', expected=route, include_folder=False)
+                selected = await tab.get_attribute('aria-selected')
+                href = await tab.get_attribute('href')
+                if selected != 'true' or href != '/i/history':
+                    raise await self._dom_error('unsupported_dom', 'bookmarks_history_tab_mismatch', expected=route, aria_selected=selected or 'none', href=href or 'none', include_folder=False)
         await verify_view()
         if await empty.count() == 1 and await empty.is_visible() and not await self.page.get_by_test_id('tweet').count():
             await verify_view()
@@ -73,16 +274,16 @@ class ControlsMixin:
         await self._verify_action_target(card, target)
         if await inverse.count() == 1 and await inverse.is_visible() and not await source.count():
             return self._result(action, 'already_done', tweet_id=target, observed=after)
-        button = await self._control_one(source)
+        button = await self._control_one(source, check='post_toggle_source', root=card, expected=before, include_folder=False)
         if await inverse.count():
-            raise BrowserActionError('unsupported_dom')
+            raise await self._dom_error('unsupported_dom', 'post_toggle_inverse_present', root=card, expected=before, inverse=after, include_folder=False)
         await self._verify_action_target(card, target)
         self._before_write()
         await button.click()
         if confirm:
             button = self.page.get_by_test_id(confirm)
             await self._wait_visible(button)
-            await self._control_one(button)
+            await self._control_one(button, check='post_toggle_confirm', expected=confirm, include_folder=False)
             await self._verify_action_target(card, target)
             self._before_write()
             await button.click()
@@ -118,22 +319,25 @@ class ControlsMixin:
         await self._wait_visible(header)
         await self._verify_profile_target(header, handle)
         region = header.locator('xpath=ancestor::div[.//button[substring(@data-testid, string-length(@data-testid)-6)="-follow" or substring(@data-testid, string-length(@data-testid)-8)="-unfollow"]][1]')
-        await self._control_one(region)
+        await self._control_one(region, check='unfollow_action_region', expected_handle=handle, include_folder=False)
         source = region.locator('button[data-testid$="-unfollow"]')
         inverse = region.locator('button[data-testid$="-follow"]')
         if await inverse.count() == 1 and await inverse.is_visible() and not await source.count():
             return self._result('unfollow_profile', 'already_done', handle=handle)
-        await self._control_one(source)
+        await self._control_one(source, check='unfollow_button', root=region, expected_handle=handle, include_folder=False)
         await self._verify_profile_target(header, handle)
         self._before_write()
         await source.click()
         dialog = self.page.get_by_role('dialog').filter(has=self.page.get_by_test_id('confirmationSheetConfirm'))
         await self._wait_visible(dialog)
-        await self._control_one(dialog)
+        await self._control_one(dialog, check='unfollow_confirm_dialog', expected_handle=handle, include_folder=False)
         # The confirmation must name the exact profile, not just say Unfollow.
         if not re.search(r'@' + re.escape(handle) + r'(?![A-Za-z0-9_])', await dialog.inner_text(), re.I):
             raise BrowserActionError('profile_mismatch')
-        confirm = await self._control_one(dialog.get_by_test_id('confirmationSheetConfirm'))
+        confirm = await self._control_one(
+            dialog.get_by_test_id('confirmationSheetConfirm'),
+            check='unfollow_confirm_button', root=dialog, expected_handle=handle, include_folder=False,
+        )
         await self._verify_profile_target(header, handle)
         self._before_write()
         await confirm.click()
@@ -165,13 +369,15 @@ class ControlsMixin:
 
     async def _post_menu(self, card, target, expected_text, label):
         if await self._visible(self.page.get_by_role('menu')) or await self._visible(self.page.get_by_role('dialog')):
-            raise BrowserActionError('unsupported_dom')
-        button = await self._control_one(self._target_control(card, 'caret'))
+            raise await self._dom_error('unsupported_dom', 'post_menu_already_open', expected=target, include_folder=False)
+        button = await self._control_one(
+            self._target_control(card, 'caret'), check='post_menu_caret', root=card, expected=target, include_folder=False,
+        )
         await self._verify_review(card, target, expected_text)
         await button.click()
         menu = self.page.get_by_role('menu')
         await self._wait_visible(menu)
-        await self._control_one(menu)
+        await self._control_one(menu, check='post_menu_container', expected=target, include_folder=False)
         option = await self._control_one(menu.get_by_role('menuitem', name=label, exact=True), 'feature_unavailable')
         await self._verify_review(card, target, expected_text)
         return option
@@ -180,15 +386,18 @@ class ControlsMixin:
     async def delete_tweet(self, url, expected_text):
         card, target = await self._reviewed_post(url, expected_text)
         if await self._visible(self.page.get_by_test_id('toast')):
-            raise BrowserActionError('unsupported_dom')
+            raise await self._dom_error('unsupported_dom', 'delete_tweet_toast_present', expected=target, include_folder=False)
         option = await self._post_menu(card, target, expected_text, 'Delete')
         await option.click()
         dialog = self.page.get_by_role('dialog').filter(has=self.page.get_by_test_id('confirmationSheetConfirm'))
         await self._wait_visible(dialog)
-        await self._control_one(dialog)
+        await self._control_one(dialog, check='delete_tweet_confirm_dialog', expected=target, include_folder=False)
         if not re.search(r'Delete (?:post|Tweet)\?', await dialog.inner_text(), re.I):
-            raise BrowserActionError('unsupported_dom')
-        confirm = await self._control_one(dialog.get_by_test_id('confirmationSheetConfirm'))
+            raise await self._dom_error('unsupported_dom', 'delete_tweet_confirm_prompt_mismatch', root=dialog, expected=target, include_folder=False)
+        confirm = await self._control_one(
+            dialog.get_by_test_id('confirmationSheetConfirm'),
+            check='delete_tweet_confirm_button', root=dialog, expected=target, include_folder=False,
+        )
         await self._verify_review(card, target, expected_text)
         self._before_write()
         await confirm.click()
@@ -205,19 +414,23 @@ class ControlsMixin:
         self._text(text)
         card, target = await self._reviewed_post(url, expected_text)
         if await self._visible(self.page.get_by_test_id('toast')):
-            raise BrowserActionError('unsupported_dom')
+            raise await self._dom_error('unsupported_dom', 'edit_tweet_toast_present', expected=target, include_folder=False)
         from .page import status_id
         before_ids = {status_id(data.get('status_url')) for data in await self._snapshots()}
         option = await self._post_menu(card, target, expected_text, 'Edit post')
         await option.click()
         dialog = self.page.get_by_role('dialog').filter(has=self.page.get_by_test_id('tweetTextarea_0'))
         await self._wait_visible(dialog)
-        await self._control_one(dialog)
-        composer = await self._control_one(dialog.get_by_test_id('tweetTextarea_0'))
+        await self._control_one(dialog, check='edit_tweet_dialog', expected=target, include_folder=False)
+        composer = await self._control_one(
+            dialog.get_by_test_id('tweetTextarea_0'), check='edit_tweet_composer', root=dialog, expected=target, include_folder=False,
+        )
         if await composer.inner_text() != expected_text:
             raise BrowserActionError('stale_review')
         await composer.fill(text)
-        submit = await self._control_one(dialog.get_by_test_id('tweetButton'))
+        submit = await self._control_one(
+            dialog.get_by_test_id('tweetButton'), check='edit_tweet_submit_button', root=dialog, expected=target, include_folder=False,
+        )
         if not await submit.is_enabled():
             raise BrowserActionError('feature_unavailable')
         await self._verify_review(card, target, expected_text)
@@ -260,7 +473,10 @@ class ControlsMixin:
     async def _conversation_info(self, participants):
         # Locator text matching uses textContent, whose block boundaries may
         # have no newlines. Validate the rendered inner_text separately below.
-        info = await self._wait_one(self.page.get_by_role('dialog').filter(has_text='Conversation info'))
+        info = await self._wait_one(
+            self.page.get_by_role('dialog').filter(has_text='Conversation info'),
+            check='conversation_info_dialog', expected='Conversation info',
+        )
         text = await info.inner_text()
         handles = {value.lower() for value in re.findall(r'(?<![A-Za-z0-9_])@([A-Za-z0-9_]{1,15})(?![A-Za-z0-9_])', text)}
         expected = {value.lower().lstrip('@') for value in participants}
@@ -272,8 +488,16 @@ class ControlsMixin:
         await self._messaging_blocked()
         current = self.page.url.rstrip('/')
         info_route = allow_info and url.startswith('https://x.com/i/chat/') and current == url + '/info'
-        if (current != url and not info_route) or await scope.count() != 1 or not await scope.is_visible():
-            raise BrowserActionError('conversation_mismatch')
+        route_ok = current == url or info_route
+        scope_count = await scope.count() if route_ok else None
+        scope_visible = await scope.is_visible() if scope_count == 1 else False
+        if not route_ok or scope_count != 1 or not scope_visible:
+            raise await self._dom_error(
+                'conversation_mismatch', 'conversation_guard_mismatch',
+                expected=url, allow_info=allow_info, route_ok=route_ok,
+                scope_count=scope_count, scope_visible=scope_visible if scope_count == 1 else None,
+                participants=sorted(participants), root=scope if scope_count == 1 else None,
+            )
         if await self._participant_handles(scope) != participants:
             raise BrowserActionError('recipient_mismatch')
         if info_route:
@@ -281,10 +505,10 @@ class ControlsMixin:
 
     async def _conversation_menu(self, scope, url, participants):
         if await self._visible(self.page.get_by_role('menu')):
-            raise BrowserActionError('unsupported_dom')
+            raise await self._dom_error('unsupported_dom', 'conversation_menu_already_open', expected=url)
         dialogs = await self._visible(self.page.get_by_role('dialog'))
         if not dialogs:
-            header = await self._control_one(scope.locator(_HEADER))
+            header = await self._control_one(scope.locator(_HEADER), check='conversation_menu_header', root=scope, expected=url)
             button = header.get_by_role('button', name=re.compile(r'^(?:More|More options|Conversation options)$', re.I))
             await self._control_one(button, 'feature_unavailable')
             await self._conversation_guard(scope, url, participants, allow_info=True)
@@ -296,7 +520,7 @@ class ControlsMixin:
             dialogs = await self._visible(self.page.get_by_role('dialog'))
             if dialogs:
                 if len(dialogs) != 1:
-                    raise BrowserActionError('unsupported_dom')
+                    raise await self._dom_error('unsupported_dom', 'conversation_menu_multiple_dialogs', expected=url, dialog_count=len(dialogs))
                 info = await self._conversation_info(participants)
                 more = await self._control_one(info.get_by_role('button', name='More', exact=True), 'feature_unavailable')
                 await self._conversation_guard(scope, url, participants, allow_info=True)
@@ -305,20 +529,21 @@ class ControlsMixin:
                     while True:
                         await self._conversation_guard(scope, url, participants, allow_info=True)
                         popup_id = await more.get_attribute('aria-controls')
+                        expanded = await more.get_attribute('aria-expanded')
                         if popup_id and re.fullmatch(r'[A-Za-z0-9_:-]{1,200}', popup_id):
                             popup = self.page.locator(f'[role="dialog"][id="{popup_id}"]')
-                            if (await more.get_attribute('aria-expanded') == 'true' and
+                            if (expanded == 'true' and
                                     await popup.count() == 1 and await popup.is_visible()):
                                 return popup
                         if asyncio.get_running_loop().time() >= deadline:
-                            raise BrowserActionError('unsupported_dom')
+                            raise await self._dom_error('unsupported_dom', 'conversation_menu_popover_timeout', expected=url, popup_id=popup_id or 'none', aria_expanded=expanded or 'none')
                         await asyncio.sleep(.1)
                 break
             if asyncio.get_running_loop().time() >= deadline:
                 raise BrowserActionError('feature_unavailable')
             await asyncio.sleep(.1)
         await self._wait_visible(menu)
-        await self._control_one(menu)
+        await self._control_one(menu, check='conversation_menu_container', expected=url)
         await self._conversation_guard(scope, url, participants, allow_info=True)
         return menu
 
@@ -326,7 +551,10 @@ class ControlsMixin:
         if self.page.url.rstrip('/') != url + '/info':
             return
         info = await self._conversation_info(participants)
-        back = await self._control_one(info.get_by_role('button', name='Back', exact=True))
+        back = await self._control_one(
+            info.get_by_role('button', name='Back', exact=True),
+            check='conversation_info_back_button', root=info, expected=url,
+        )
         await self._conversation_guard(scope, url, participants, allow_info=True)
         await back.click()
 
@@ -383,18 +611,19 @@ class ControlsMixin:
             button = await self._conversation_action(menu, operation)
             count = await button.count()
             if count > 1:
-                raise BrowserActionError('unsupported_dom')
+                raise await self._dom_error('unsupported_dom', 'notification_control_duplicate', root=menu, operation=operation, count=count)
             present += count
             if (count == 1 and await button.is_visible() and await button.is_enabled()
                     and await button.get_attribute('aria-disabled') != 'true'):
                 controls[operation] = button
         if present > 1:
-            raise BrowserActionError('unsupported_dom')
+            raise await self._dom_error('unsupported_dom', 'notification_controls_conflicting', root=menu, present=present)
         return controls
 
     @safe('read_failed')
     async def get_conversation_controls(self, conversation_id):
-        scope, url, resolved = await self._open_conversation(conversation_id)
+        with self._embed_recovery_scope():
+            scope, url, resolved = await self._open_conversation(conversation_id)
         participants = await self._wait_participants(scope)
         state = await self._conversation_reply_state(scope)
         actions = []
@@ -441,36 +670,13 @@ class ControlsMixin:
     async def manage_conversation(self, conversation_id, operation):
         if operation not in {'accept_request', *self._conversation_labels}:
             raise BrowserActionError('invalid_input')
-        scope, url, resolved = await self._open_conversation(conversation_id)
+        if operation == 'accept_request':
+            return await self._manage_accept_request(conversation_id)
+        with self._embed_recovery_scope():
+            scope, url, resolved = await self._open_conversation(conversation_id)
         participants = await self._wait_participants(scope)
         if await self._visible(self.page.get_by_test_id('toast')):
-            raise BrowserActionError('unsupported_dom')
-        if operation == 'accept_request':
-            await self._conversation_reply_state(scope)
-            prompt = await self._control_one(scope.locator(_REQUEST_PROMPT), 'feature_unavailable')
-            button = await self._control_one(prompt.get_by_test_id('dm-message-request-accept-button'))
-            if not await button.is_enabled() or await button.get_attribute('aria-disabled') == 'true':
-                raise BrowserActionError('feature_unavailable')
-            await self._conversation_guard(scope, url, participants)
-            self._before_write()
-            await button.click()
-
-            async def accepted():
-                try:
-                    current_url, current_id = conversation_url(self.page.url)
-                except ValueError:
-                    raise BrowserActionError('conversation_mismatch') from None
-                allowed = {url}
-                if url.startswith('https://x.com/i/chat/requests/'):
-                    allowed.add('https://x.com/i/chat/' + resolved)
-                if current_url not in allowed or current_id != resolved:
-                    raise BrowserActionError('conversation_mismatch')
-                current_scope = await self._conversation_scope()
-                await self._conversation_guard(current_scope, current_url, participants)
-                state = await self._conversation_reply_state(current_scope)
-                return state['acceptance_required'] is False and state['can_reply'] is True
-            await self._control_observe(accepted)
-            return self._result('manage_conversation', conversation_id=resolved, operation=operation, observed='writable_composer')
+            raise await self._dom_error('unsupported_dom', 'manage_conversation_toast_present', expected=url, expected_id=resolved, operation=operation)
         async with self._conversation_controls(scope, url, participants, close_on_success=operation != 'delete') as menus:
             menu = menus[-1]
             if operation != 'delete':
@@ -494,10 +700,13 @@ class ControlsMixin:
             if operation == 'delete':
                 dialog = self.page.get_by_role('dialog').filter(has=self.page.get_by_test_id('confirmationSheetConfirm'))
                 await self._wait_visible(dialog)
-                await self._control_one(dialog)
+                await self._control_one(dialog, check='delete_conversation_confirm_dialog', expected=url)
                 if not re.search(r'Delete conversation\?', await dialog.inner_text(), re.I):
-                    raise BrowserActionError('unsupported_dom')
-                confirm = await self._control_one(dialog.get_by_test_id('confirmationSheetConfirm'))
+                    raise await self._dom_error('unsupported_dom', 'delete_conversation_confirm_prompt_mismatch', root=dialog, expected=url, expected_id=resolved)
+                confirm = await self._control_one(
+                    dialog.get_by_test_id('confirmationSheetConfirm'),
+                    check='delete_conversation_confirm_button', root=dialog, expected=url,
+                )
                 await self._conversation_guard(scope, url, participants, allow_info=True)
                 self._before_write()
                 await confirm.click()

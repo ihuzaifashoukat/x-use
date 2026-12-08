@@ -783,3 +783,36 @@ async def test_new_manual_pause_survives_successful_inflight_recovery(async_serv
     assert not result["ok"] and result["error"]["reason"] == "pause_changed"
     status = ctx.safety_store.status("acc1")
     assert status["paused"] and status["pause"]["reason"] == "manual_pause"
+
+
+@pytest.mark.asyncio
+async def test_acceptance_required_leaves_draft_pending_and_not_uncertain(async_server):
+    ctx = async_server.xuse_ctx
+    pending = True
+
+    async def send_message(recipient, text):
+        if pending:
+            raise BrowserActionError(
+                "acceptance_required",
+                detail="check=send_message_acceptance_required; url=https://x.com/i/chat/requests/10-50",
+            )
+        ctx.session_pool.browser.calls.append(("send_message", recipient, text))
+        return {"success": True, "message_id": "message-1"}
+
+    ctx.session_pool.browser.send_message = send_message
+    prepared = await call_tool(async_server, "send_message", {"account": "acc1", "recipient": "10-50", "text": "hello"})
+    draft_id = prepared["draft_id"]
+
+    blocked = await call_tool(async_server, "approve_draft", {"draft_id": draft_id})
+    assert not blocked["ok"]
+    assert blocked["error"]["reason"] == "acceptance_required"
+    assert "check=send_message_acceptance_required" in blocked["error"]["detail"]
+    assert "accept_request" in blocked["error"]["recovery"]
+    assert ctx.draft_store.get(draft_id).status == "pending"
+    assert ctx.safety_store.status("acc1")["uncertain_actions"] == []
+
+    pending = False
+    approved = await call_tool(async_server, "approve_draft", {"draft_id": draft_id})
+    assert approved["ok"]
+    assert ctx.draft_store.get(draft_id).status == "executed"
+    assert ctx.session_pool.browser.calls == [("send_message", "10-50", "hello")]
