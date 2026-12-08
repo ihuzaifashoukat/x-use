@@ -377,16 +377,25 @@ async def test_native_multiple_composers_never_send(app):
     assert await app.clicks() == 0
 
 
-@pytest.mark.parametrize("draft,expect_reused", [("hello", True), ("Old draft", False)])
-async def test_native_prefilled_draft_reuses_exact_or_clears_before_typing(app, draft, expect_reused):
-    app.document("/messages/10-20", conversation(draft=draft))
+async def test_native_prefilled_identical_draft_is_reused(app):
+    app.document("/messages/10-20", conversation(draft="hello"))
     await open_legacy_inbox(app)
     result = await app.adapter.send_message("10-20", "hello")
     assert result["success"] and result["message_id"] == "new1"
-    assert result.get("reused_draft", False) is expect_reused
+    assert result["reused_draft"] is True
     assert await app.clicks() == 1
     snapshot = await app.adapter._message_snapshot(await app.adapter._conversation_scope())
     assert snapshot[-1]["text"] == "hello"
+
+
+async def test_native_different_draft_is_preserved_and_never_sent(app):
+    app.document("/messages/10-20", conversation(draft="Old draft"))
+    await open_legacy_inbox(app)
+    with pytest.raises(BrowserActionError) as exc:
+        await app.adapter.send_message("10-20", "hello")
+    assert exc.value.reason == "composer_not_empty"
+    assert await app.clicks() == 0
+    assert await app.page.locator("textarea").input_value() == "Old draft"
 
 
 async def test_native_delayed_confirmation_waits_for_settled_status(app):

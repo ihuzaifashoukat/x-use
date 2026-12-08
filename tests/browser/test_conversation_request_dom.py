@@ -615,18 +615,14 @@ async def test_send_message_reuses_exact_restored_draft_without_retyping_past_bo
     assert convo["messages"][-1]["text"] == draft
 
 
-async def test_send_message_clears_different_restored_draft_before_typing_never_appends(app):
+async def test_send_message_preserves_different_restored_draft_and_never_sends(app):
     app.document("/i/chat", request_spa_document(bottom_bar=True, draft="Stale unsent draft"))
     await app.page.goto("https://x.com/i/chat")
-    result = await app.adapter.send_message("10-20", "Fresh reply")
-    assert result["success"] is True
-    assert "reused_draft" not in result
-    assert result["click_method"] == "dom"
-    assert result["intercept_testid"] == "BottomBar"
-    assert await app.clicks() == 1
-    assert await app.page.locator('[data-testid="dm-composer-textarea"]').input_value() == ""
-    convo = await app.adapter.get_conversation("10-20")
-    assert convo["messages"][-1]["text"] == "Fresh reply"
+    with pytest.raises(BrowserActionError) as exc:
+        await app.adapter.send_message("10-20", "Fresh reply")
+    assert exc.value.reason == "composer_not_empty"
+    assert await app.clicks() == 0
+    assert await app.page.locator('[data-testid="dm-composer-textarea"]').input_value() == "Stale unsent draft"
 
 
 async def test_accept_then_send_past_bottom_bar_end_to_end(app):

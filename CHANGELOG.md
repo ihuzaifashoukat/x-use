@@ -23,6 +23,13 @@ project follows [semantic versioning](https://semver.org/). See
   approved after accepting. `conversation_mismatch` and `unsupported_dom`
   errors now carry an allowlisted `detail` identifying the failed check, route
   and observed DOM state.
+- `send_message` reuses a draft X restored in the DM composer only when it
+  matches the reply exactly. Any other draft stays in place and the send stops
+  with `composer_not_empty`, as before. The composer text is checked again
+  just before the Send click.
+- An error raised by the Send click itself now returns `send_unconfirmed`
+  (diagnostics stage `click_dispatch_error`) instead of `outcome_unknown`,
+  because the click may already have reached X.
 - Note: in the default headless browser window (no explicit viewport set), X
   rendered its narrow layout with `BottomBar` overlapping the request prompt;
   `accept_request` scrolls the button into view and falls back to a verified

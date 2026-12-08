@@ -11,12 +11,7 @@ from .errors import BrowserActionError, BrowserBlocked
 from .messaging import (
     _CONVERSATION,
     _HEADER,
-    _KNOWN_CHROME_OBSTRUCTIONS,
-    _KNOWN_NON_INTERACTIVE_OVERLAYS,
     _REQUEST_PROMPT,
-    _classify_click_error,
-    _hit_test_element,
-    _normalize_testid,
     _safe_dom_errors as safe,
     conversation_url,
 )

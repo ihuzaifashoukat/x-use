@@ -320,13 +320,49 @@ async def test_restored_identical_draft_is_reused_without_retyping():
 
 
 @pytest.mark.asyncio
-async def test_different_prefilled_draft_is_cleared_before_typing():
+async def test_existing_human_draft_is_preserved():
+    browser = SendBrowser([], [])
+    browser.field.value = "human draft"
+    with pytest.raises(BrowserActionError) as exc:
+        await browser.send_message("10-20", "hello")
+    assert exc.value.reason == "composer_not_empty"
+    assert browser.field.value == "human draft"
+    assert browser.field.fill_calls == []
+    assert browser.send.clicked == 0
+
+
+@pytest.mark.asyncio
+async def test_draft_restored_after_fill_is_never_sent():
     browser = SendBrowser([], [message(message_id="new")])
-    browser.field.value = "stale draft"
-    result = await browser.send_message("10-20", "hello")
-    assert result["status"] == "confirmed"
-    assert "reused_draft" not in result
-    assert browser.field.fill_calls == ["", "hello"]
+    original_fill = browser.field.fill
+    async def fill_then_restore(value):
+        await original_fill(value)
+        original_assert = browser._assert_send_route
+        async def restore_before_click(*args, **kwargs):
+            await original_assert(*args, **kwargs)
+            if kwargs.get("stage") == "before_click":
+                browser.field.value = value + " restored draft"
+        browser._assert_send_route = restore_before_click
+    browser.field.fill = fill_then_restore
+    with pytest.raises(BrowserActionError) as exc:
+        await browser.send_message("10-20", "hello")
+    assert exc.value.reason == "outcome_unknown"
+    assert "check=send_message_text_mismatch" in exc.value.detail
+    assert "stage=click" in exc.value.detail
+    assert browser.send.clicked == 0
+
+
+@pytest.mark.asyncio
+async def test_error_raised_by_the_send_click_is_unconfirmed_not_a_click_failure():
+    browser = SendBrowser([], [])
+    def fail_after_dispatch():
+        raise RuntimeError("Execution context was destroyed")
+    browser.send.on_click = fail_after_dispatch
+    with pytest.raises(BrowserActionError) as exc:
+        await browser.send_message("10-20", "hello")
+    assert exc.value.reason == "send_unconfirmed"
+    assert "check=send_message_click_dispatch_error" in exc.value.detail
+    assert exc.value.diagnostics["stage"] == "click_dispatch_error"
     assert browser.send.clicked == 1
 
 
@@ -760,7 +796,7 @@ def test_format_detail_enforces_allowlist_and_drops_text_and_display_names():
         assert forbidden not in detail
     assert "error_type=" not in _format_detail("x", error_type="Playwright call log: secret")
 
-    from xuse.browser.controls import _classify_click_error
+    from xuse.browser.messaging import _classify_click_error
 
     err = RuntimeError(
         'Locator.click: Timeout 2500ms exceeded.\n'

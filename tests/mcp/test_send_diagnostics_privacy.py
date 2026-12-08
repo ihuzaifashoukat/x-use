@@ -24,7 +24,7 @@ async def wire_error(error, return_type=dict[str, Any]):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("return_type", [dict[str, Any], Dict[str, Any]])
-@pytest.mark.parametrize("stage", ["route_changed", "confirmation_timeout"])
+@pytest.mark.parametrize("stage", ["route_changed", "confirmation_timeout", "click_dispatch_error"])
 async def test_send_diagnostics_wire_preserves_safe_primitives_and_recovery(return_type, stage):
     error = BrowserActionError("send_unconfirmed")
     error.action_id = "synthetic-action"

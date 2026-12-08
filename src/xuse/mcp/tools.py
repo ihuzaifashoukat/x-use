@@ -50,7 +50,7 @@ def _send_diagnostics(error) -> Optional[Dict[str, Any]]:
         return None
     version, stage = source.get("schema_version"), source.get("stage")
     if (type(version) is not int or version != 1 or type(stage) is not str
-            or stage not in ("route_changed", "confirmation_timeout")):
+            or stage not in ("route_changed", "confirmation_timeout", "click_dispatch_error")):
         return None
     safe = {"schema_version": 1, "stage": stage}
     if type(source.get("observer_armed")) is bool:

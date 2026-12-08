@@ -423,7 +423,7 @@ _DETAIL_LABELS = frozenset({"All", "Unread", "Direct", "Groups", "Requests", "em
 _DETAIL_OPERATIONS = frozenset({"accept_request", "mute", "unmute", "delete"})
 _DETAIL_REPLY_STATES = frozenset({"prompt", "composer_writable", "composer_readonly", "unknown"})
 _DETAIL_STAGES = frozenset({
-    "setup", "pre_click", "open", "composer", "type", "click", "observe",
+    "setup", "pre_click", "open", "composer", "type", "click", "dispatch", "observe",
     "header_hydrating", "route_wait",
 })
 _KNOWN_NON_INTERACTIVE_OVERLAYS = frozenset({
@@ -2326,23 +2326,6 @@ class MessagingMixin:
             **extra,
         )
 
-    async def _clear_composer(self, composer: Any) -> bool:
-        """Clear an existing draft completely before typing; never append."""
-        await composer.fill("")
-        if await self._composer_value(composer) == "":
-            return True
-        if hasattr(composer, "press"):
-            try:
-                if hasattr(composer, "focus"):
-                    await composer.focus()
-                await composer.press("ControlOrMeta+a")
-                await composer.press("Backspace")
-            except Exception:
-                pass
-            if await self._composer_value(composer) == "":
-                return True
-        return False
-
     async def _assert_send_route(
         self,
         expected_url: str,
@@ -2571,14 +2554,8 @@ class MessagingMixin:
             stage = "type"
             reused_draft = existing == text
             if not reused_draft:
-                if existing:
-                    if not await self._clear_composer(composer):
-                        raise BrowserActionError(
-                            "outcome_unknown",
-                            detail=await self._send_detail(
-                                "send_message_clear_failed", scope=scope, expected=send_url, stage="type",
-                            ),
-                        )
+                if existing.strip():
+                    raise BrowserActionError("composer_not_empty")
                 await composer.fill(text)
             await self._messaging_blocked()
             await self._assert_send_route(send_url, stage="after_fill", scope=scope, detail_stage="type")
@@ -2652,6 +2629,13 @@ class MessagingMixin:
                 if validator is not None:
                     await self._validate_participants(validator, current_participants)
                 await self._assert_send_route(send_url, stage="before_click", scope=scope, detail_stage="click")
+                if await self._composer_value(composer) != text:
+                    raise BrowserActionError(
+                        "outcome_unknown",
+                        detail=await self._send_detail(
+                            "send_message_text_mismatch", scope=scope, expected=send_url, stage="click",
+                        ),
+                    )
                 if click_method == "dom":
                     if (
                         await self._visible(self.page.locator('[role="dialog"], [role="alertdialog"], [role="menu"]'))
@@ -2666,7 +2650,20 @@ class MessagingMixin:
                                 stage="click", click_method=click_method, **trial_diag,
                             ),
                         )
-                await self._execute_chrome_safe_click(send, click_method, observer_key=observer_key)
+                stage = "dispatch"
+                try:
+                    await self._execute_chrome_safe_click(send, click_method, observer_key=observer_key)
+                except (BrowserBlocked, BrowserActionError):
+                    raise
+                except Exception as exc:
+                    raise await self._send_unconfirmed(
+                        "click_dispatch_error", observer_key, composer,
+                        detail=await self._send_detail(
+                            "send_message_click_dispatch_error", scope=scope, expected=send_url,
+                            stage="dispatch", error_type=type(exc).__name__, click_method=click_method,
+                            **trial_diag,
+                        ),
+                    ) from None
 
                 stage = "observe"
                 deadline = asyncio.get_running_loop().time() + self.messaging_confirmation_timeout_ms / 1000
