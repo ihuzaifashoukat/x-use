@@ -12,6 +12,15 @@ project follows [semantic versioning](https://semver.org/). See
 
 ### Fixed
 
+- Reads work on X's new web app, which drops almost all `data-testid` hooks
+  ([#51](https://github.com/ihuzaifashoukat/x-use/issues/51)). The session
+  check accepts the `Account menu` button. `get_home_feed`, `search_tweets`,
+  `get_tweet`, `get_bookmarks` and `search_profile` parse the new post cards
+  through their per-post element ids. Accounts that still get the old layout
+  keep using the old selectors. On the new layout, writes (like, repost,
+  reply, post), reads that need the profile header (`get_profile`,
+  `get_profile_posts`, `get_profile_context`) and `get_thread` still stop
+  with `unsupported_dom`, and promoted posts are not yet filtered out of reads.
 - Opening a conversation by numeric ID on `/i/chat` now searches the native
   Requests and Other request folders when the row is not in the main inbox,
   and searches back into the main inbox from a request folder (for example

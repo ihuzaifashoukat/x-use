@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 from xuse.browser.errors import BrowserActionError, BrowserBlocked, SessionError
-from xuse.browser.page import XBrowser, status_id, tweet_from_snapshot, validate_x_url
+from xuse.browser.page import _CARD, XBrowser, status_id, tweet_from_snapshot, validate_x_url
 
 
 @pytest.mark.parametrize("url", [
@@ -112,7 +112,7 @@ class Page:
         return type("Response", (), {"status": self.response_status})()
 
     def locator(self, key):
-        if key == 'article[data-testid="tweet"]':
+        if key == _CARD:
             return Locator(self, key, bool(self.cards), children=self.cards)
         return Locator(self, key)
 

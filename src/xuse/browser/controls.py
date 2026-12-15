@@ -228,7 +228,7 @@ class ControlsMixin:
 
     @safe('read_failed')
     async def get_bookmarks(self, limit=20):
-        from .page import _limit
+        from .page import _CARD, _limit
         _limit(limit)
         await self.navigate('https://x.com/i/bookmarks')
         tab = self.page.get_by_role('tab', name='Bookmarks', exact=True)
@@ -247,7 +247,7 @@ class ControlsMixin:
                 # A hydrated, explicitly unselected tab is a different view.
                 if await tab.count() == 1 and await tab.get_attribute('aria-selected') == 'false':
                     raise await self._dom_error('unsupported_dom', 'bookmarks_tab_unselected', expected='https://x.com/i/history', aria_selected='false', include_folder=False)
-            elif await self._visible(self.page.get_by_test_id('tweet')) or await self._visible(empty):
+            elif await self._visible(self.page.locator(_CARD)) or await self._visible(empty):
                 break
             if asyncio.get_running_loop().time() >= deadline:
                 raise await self._dom_error('unsupported_dom', 'bookmarks_wait_timeout', expected='https://x.com/i/bookmarks', include_folder=False)
@@ -263,7 +263,7 @@ class ControlsMixin:
                 if selected != 'true' or href != '/i/history':
                     raise await self._dom_error('unsupported_dom', 'bookmarks_history_tab_mismatch', expected=route, aria_selected=selected or 'none', href=href or 'none', include_folder=False)
         await verify_view()
-        if await empty.count() == 1 and await empty.is_visible() and not await self.page.get_by_test_id('tweet').count():
+        if await empty.count() == 1 and await empty.is_visible() and not await self.page.locator(_CARD).count():
             await verify_view()
             return []
         return await self._collect(limit, route=self.page.url, view_validator=verify_view)

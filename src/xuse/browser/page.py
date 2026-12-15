@@ -23,19 +23,26 @@ from .controls import ControlsMixin
 _HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 _STATUS = re.compile(r"^/(?:[A-Za-z0-9_]{1,15}|i/web)/status/([0-9]+)(?:/(?:photo|video)/[0-9]+)?/?$")
 _COUNT = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([KMB])?", re.I)
-_CARD = 'article[data-testid="tweet"]'
+# X serves two web apps. The modern one has almost no data-testid hooks; its
+# post cards carry per-post element ids (<key>-time, <key>-text, ...) instead.
+_LEGACY_CARD = 'article[data-testid="tweet"]'
+_MODERN_CARD = 'article[role="none"]:has([data-post-avatar])'
+_CARD = _LEGACY_CARD + ', ' + _MODERN_CARD
 _QUOTED_DESCENDANTS = '[data-testid="quoteTweet"] *, div[role="link"] *, article[data-testid="tweet"] article[data-testid="tweet"] *'
 _PRIMARY_TIME = 'time:not(' + _QUOTED_DESCENDANTS + ')'
 _ELIGIBLE_CARD = r"""card => {
-  if (!card.getClientRects().length || card.parentElement.closest(
+  const legacy = card.matches('article[data-testid="tweet"]');
+  if (!card.getClientRects().length || card.parentElement.closest(legacy ?
     'article[data-testid="tweet"], [data-testid="quoteTweet"], div[role="link"], ' +
     'aside, [data-testid="sidebarColumn"], [role="dialog"], ' +
-    '[data-testid="placementTracking"], [data-testid="promotedTweet"]')) return false;
+    '[data-testid="placementTracking"], [data-testid="promotedTweet"]' :
+    'article, aside, [role="dialog"]')) return false;
   for (let node=card; node; node=node.parentElement) {
     const style=getComputedStyle(node);
     if (style.display === 'none' || style.visibility === 'hidden' ||
         style.visibility === 'collapse' || style.opacity === '0') return false;
   }
+  if (!legacy) return true;
   const markers=[...card.querySelectorAll(
     '[data-testid="promotedIndicator"], [data-testid="ad"], [data-testid="socialContext"]'
   )].filter(node => node.closest('article[data-testid="tweet"]') === card &&
@@ -160,7 +167,7 @@ def tweet_from_snapshot(data):
 
 # A time's parent permalink identifies the primary tweet. Selecting arbitrary
 # /status/ links can accidentally operate on an embedded quoted post.
-_SNAPSHOT = r"""card => {
+_LEGACY_SNAPSHOT = r"""card => {
   const own = node => node.closest('article[data-testid="tweet"]') === card &&
     !node.closest('[data-testid="quoteTweet"], div[role="link"]');
   const first = selector => [...card.querySelectorAll(selector)].find(own);
@@ -197,6 +204,49 @@ _SNAPSHOT = r"""card => {
     like_count:count('like') ?? count('unlike'),view_count:analytics ? analytics.textContent : null,
     profile_image_url:avatar && avatar.src, media};
 }"""
+_MODERN_SNAPSHOT = r"""card => {
+  const own = node => node.closest('article') === card;
+  const time = [...card.querySelectorAll('a[id$="-time"][href*="/status/"]')].find(own);
+  const key = time ? time.id.slice(0, -'-time'.length) : null;
+  const part = suffix => key === null ? null :
+    [...card.querySelectorAll('[id]')].find(node => node.id === key + suffix && own(node)) || null;
+  const author = part('-author'), text = part('-text'), counts = part('-counts');
+  const attachments = part('-attachments');
+  const strings = author ? [...author.querySelectorAll('span, [dir]')].map(x => x.textContent.trim()) : [];
+  const name = author && author.querySelector('a [dir="auto"]');
+  const label = counts ? counts.getAttribute('aria-label') || '' : '';
+  const count = pattern => {
+    const match = counts && label.match(pattern);
+    return match ? match[1] : null;
+  };
+  const media = (attachments ? [...attachments.querySelectorAll('a[href*="/photo/"] img')] : [])
+    .map(x => ({type:'image',url:x.src,alt_text:x.alt || null}));
+  for (const video of card.querySelectorAll('video')) {
+    if (own(video)) {
+      const src = video.currentSrc || video.src ||
+        (video.querySelector('source[src]') || {}).src || null;
+      const source = src && src.startsWith('https://') ? src : null;
+      media.push({type:'video',url:video.poster || source,poster_url:video.poster || null,
+        source_url:source,alt_text:video.getAttribute('aria-label') || null});
+    }
+  }
+  const avatar = [...card.querySelectorAll('[data-post-avatar] img')].find(own);
+  const stamp = time && time.querySelector('time[datetime]');
+  const analytics = [...card.querySelectorAll('a[href$="/analytics"]')].find(own);
+  return {status_url:time && time.getAttribute('href'),
+    text:text ? text.innerText : '',
+    handle:strings.find(x => /^@[A-Za-z0-9_]{1,15}$/.test(x)) || null,
+    name:name ? name.textContent.trim() || null : null,
+    created_at:stamp && stamp.getAttribute('datetime'),
+    verified:!!(author && author.querySelector('[aria-label="Verified account"]')),
+    reply_count:count(/([0-9][0-9.,]*[KMB]?)\s+repl(?:y|ies)\b/i),
+    retweet_count:count(/([0-9][0-9.,]*[KMB]?)\s+reposts?\b/i),
+    like_count:count(/([0-9][0-9.,]*[KMB]?)\s+likes?\b/i),
+    view_count:count(/([0-9][0-9.,]*[KMB]?)\s+views?\b/i) ?? (analytics ? analytics.textContent : null),
+    profile_image_url:avatar ? avatar.src : null, media};
+}"""
+_SNAPSHOT = ("card => card.matches('article[data-testid=\"tweet\"]') ? (" + _LEGACY_SNAPSHOT +
+             ")(card) : (" + _MODERN_SNAPSHOT + ")(card)")
 _VISIBLE_SNAPSHOT = "card => (" + _ELIGIBLE_CARD + ")(card) ? (" + _SNAPSHOT + ")(card) : null"
 
 
@@ -247,7 +297,9 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
     @_safe()
     async def ensure_ready(self):
         await self.check_blocked()
-        await self._wait_visible(self.page.get_by_test_id("SideNav_AccountSwitcher_Button"), timeout_ms=20000)
+        await self._wait_visible(self.page.locator(
+            '[data-testid="SideNav_AccountSwitcher_Button"]:visible, [aria-label="Account menu"]:visible'),
+            timeout_ms=20000)
         return self._result("session_ready", authenticated_navigation=True)
 
     async def verify_session(self):
@@ -440,7 +492,9 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             if status_id(data.get("status_url")) == target:
                 # Bind the current card and primary permalink, never a recyclable
                 # positional row or an embedded quote's controls.
-                primary = self.page.locator('a[href=' + json.dumps(data["status_url"]) + '] ' + _PRIMARY_TIME)
+                href = json.dumps(data["status_url"])
+                primary = self.page.locator('a[href=' + href + '] ' + _PRIMARY_TIME + ', '
+                                            'a[id$="-time"][href=' + href + ']:not(article article *)')
                 bound = card.filter(has=primary)
                 if await bound.count() == 1 and await bound.is_visible():
                     matches.append((bound, data))
@@ -729,7 +783,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
     async def _verify_reply_target(self, composer, target, original=None, route=None):
         if route is not None and self.page.url != route:
             raise BrowserActionError("tweet_not_found")
-        originals = composer.locator(_CARD + ':visible:not(' + _QUOTED_DESCENDANTS + ')')
+        originals = composer.locator(_LEGACY_CARD + ':visible:not(' + _QUOTED_DESCENDANTS + ')')
         count = await originals.count()
         if count != 1:
             raise BrowserActionError("tweet_not_found")
