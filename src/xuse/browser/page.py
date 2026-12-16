@@ -23,19 +23,42 @@ from .controls import ControlsMixin
 _HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 _STATUS = re.compile(r"^/(?:[A-Za-z0-9_]{1,15}|i/web)/status/([0-9]+)(?:/(?:photo|video)/[0-9]+)?/?$")
 _COUNT = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([KMB])?", re.I)
-_CARD = 'article[data-testid="tweet"]'
+# X serves two web apps. The modern one has almost no data-testid hooks: a post
+# is an <article> holding [data-post-avatar], and a quoted post is a nested
+# <article> inside [data-slot="embedded-tweet-frame"].
+_LEGACY_CARD = 'article[data-testid="tweet"]'
+_MODERN_CARD = 'article:not([data-testid="tweet"]):has([data-post-avatar])'
+_CARD = _LEGACY_CARD + ', ' + _MODERN_CARD
+_MODERN_OWN = ':not(article article *):not([data-slot="embedded-tweet-frame"] *)'
 _QUOTED_DESCENDANTS = '[data-testid="quoteTweet"] *, div[role="link"] *, article[data-testid="tweet"] article[data-testid="tweet"] *'
 _PRIMARY_TIME = 'time:not(' + _QUOTED_DESCENDANTS + ')'
+# One toggle button per action carries aria-pressed in the modern app, where
+# the legacy app swaps between two data-testid controls.
+_MODERN_CONTROLS = {
+    "like": '[data-engagement-action="like"] button[aria-pressed="false"]',
+    "unlike": '[data-engagement-action="like"] button[aria-pressed="true"]',
+    "bookmark": '[data-engagement-action="bookmark"] button[aria-pressed="false"]',
+    "removeBookmark": '[data-engagement-action="bookmark"] button[aria-pressed="true"]',
+    "retweet": '[data-engagement-action="retweet"] button[aria-pressed="false"]',
+    "unretweet": '[data-engagement-action="retweet"] button[aria-pressed="true"]',
+}
+_MODERN_MENU_ITEMS = {"retweetConfirm": "Repost", "unretweetConfirm": "Undo repost"}
 _ELIGIBLE_CARD = r"""card => {
-  if (!card.getClientRects().length || card.parentElement.closest(
+  const legacy = card.matches('article[data-testid="tweet"]');
+  if (!card.getClientRects().length || card.parentElement.closest(legacy ?
     'article[data-testid="tweet"], [data-testid="quoteTweet"], div[role="link"], ' +
     'aside, [data-testid="sidebarColumn"], [role="dialog"], ' +
-    '[data-testid="placementTracking"], [data-testid="promotedTweet"]')) return false;
+    '[data-testid="placementTracking"], [data-testid="promotedTweet"]' :
+    'article, aside, [role="dialog"], [data-slot="embedded-tweet-frame"]')) return false;
   for (let node=card; node; node=node.parentElement) {
     const style=getComputedStyle(node);
     if (style.display === 'none' || style.visibility === 'hidden' ||
         style.visibility === 'collapse' || style.opacity === '0') return false;
   }
+  if (!legacy) return ![...card.querySelectorAll('span, div')].some(node =>
+    node.closest('article') === card && !node.children.length &&
+    !node.closest('a, [lang], [id$="-author"], [data-slot="embedded-tweet-frame"]') &&
+    /^(?:Ad|Promoted)$/.test(node.textContent.trim()));
   const markers=[...card.querySelectorAll(
     '[data-testid="promotedIndicator"], [data-testid="ad"], [data-testid="socialContext"]'
   )].filter(node => node.closest('article[data-testid="tweet"]') === card &&
@@ -160,7 +183,7 @@ def tweet_from_snapshot(data):
 
 # A time's parent permalink identifies the primary tweet. Selecting arbitrary
 # /status/ links can accidentally operate on an embedded quoted post.
-_SNAPSHOT = r"""card => {
+_LEGACY_SNAPSHOT = r"""card => {
   const own = node => node.closest('article[data-testid="tweet"]') === card &&
     !node.closest('[data-testid="quoteTweet"], div[role="link"]');
   const first = selector => [...card.querySelectorAll(selector)].find(own);
@@ -196,6 +219,89 @@ _SNAPSHOT = r"""card => {
     reply_count:count('reply'),retweet_count:count('retweet') ?? count('unretweet'),
     like_count:count('like') ?? count('unlike'),view_count:analytics ? analytics.textContent : null,
     profile_image_url:avatar && avatar.src, media};
+}"""
+_MODERN_SNAPSHOT = r"""card => {
+  const own = node => node.closest('article') === card &&
+    !node.closest('[data-slot="embedded-tweet-frame"]');
+  const all = selector => [...card.querySelectorAll(selector)].filter(own);
+  const stamped = all('a[id$="-time"][href*="/status/"]')[0];
+  const key = stamped ? stamped.id.slice(0, -'-time'.length) : null;
+  const part = suffix => key === null ? null : all('[id]').find(node => node.id === key + suffix) || null;
+  const author = part('-author');
+  const identity = (author ? [...author.querySelectorAll('a[href]')] : all('a[href]'))
+    .find(a => /^\/[A-Za-z0-9_]{1,15}$/.test(a.getAttribute('href')) &&
+      a.textContent.trim() === '@' + a.getAttribute('href').slice(1));
+  const handle = identity ? identity.textContent.trim() : null;
+  const owner = href => !handle || href.split('/')[1].toLowerCase() === handle.slice(1).toLowerCase();
+  const time = stamped || all('a[href]').find(a =>
+    /^\/[A-Za-z0-9_]{1,15}\/status\/[0-9]+$/.test(a.getAttribute('href')) && owner(a.getAttribute('href')));
+  const text = part('-text') || all('[lang][dir="auto"]')[0] || null;
+  const counts = part('-counts') || all('[role="group"][aria-label]')
+    .find(group => /\b(?:repl(?:y|ies)|reposts?|likes?)\b/i.test(group.getAttribute('aria-label'))) || null;
+  const label = counts ? counts.getAttribute('aria-label') || '' : '';
+  const count = pattern => {
+    const match = counts && label.match(pattern);
+    return match ? match[1] : null;
+  };
+  const name = handle && (author ? [...author.querySelectorAll('a[href] [dir="auto"]')] :
+    all('a[href] [dir="auto"]')).find(node => node.closest('a').getAttribute('href').toLowerCase() === '/' + handle.slice(1).toLowerCase());
+  const media = all('img').filter(x => x.closest('a[href*="/photo/"]') || /^https:\/\/pbs\.twimg\.com\/media\//.test(x.src))
+    .map(x => ({type:'image',url:x.src,alt_text:x.alt || null}));
+  for (const video of all('video')) {
+    const src = video.currentSrc || video.src ||
+      (video.querySelector('source[src]') || {}).src || null;
+    const source = src && src.startsWith('https://') ? src : null;
+    media.push({type:'video',url:video.poster || source,poster_url:video.poster || null,
+      source_url:source,alt_text:video.getAttribute('aria-label') || null});
+  }
+  const avatar = all('[data-post-avatar] img')[0] ||
+    (handle && all('img[alt]').find(x => x.alt.toLowerCase() === handle.toLowerCase()));
+  const stamp = time && time.querySelector('time[datetime]');
+  const verified = author ? author.querySelector('[aria-label="Verified account"]') :
+    all('[aria-label="Verified account"]')[0];
+  return {status_url:time && time.getAttribute('href'),
+    text:text ? text.innerText : '', handle,
+    name:name ? name.textContent.trim() || null : null,
+    created_at:stamp ? stamp.getAttribute('datetime') : null,
+    verified:!!verified,
+    reply_count:count(/([0-9][0-9.,]*[KMB]?)\s+repl(?:y|ies)\b/i),
+    retweet_count:count(/([0-9][0-9.,]*[KMB]?)\s+reposts?\b/i),
+    like_count:count(/([0-9][0-9.,]*[KMB]?)\s+likes?\b/i),
+    view_count:count(/([0-9][0-9.,]*[KMB]?)\s+views?\b/i),
+    profile_image_url:avatar ? avatar.src : null, media};
+}"""
+_SNAPSHOT = ("card => card.matches('article[data-testid=\"tweet\"]') ? (" + _LEGACY_SNAPSHOT +
+             ")(card) : (" + _MODERN_SNAPSHOT + ")(card)")
+# The modern profile header has no hooks of its own: an <h1> name sits beside
+# the @handle, followed by the bio, links and the relationship counts.
+_MODERN_PROFILE = r"""handle => {
+  const at = '@' + handle.toLowerCase();
+  const h1s = document.querySelectorAll('main h1');
+  if (h1s.length !== 1) return null;
+  const h1 = h1s[0];
+  let header = h1.parentElement;
+  while (header && header.tagName !== 'MAIN' && !header.querySelector('span[dir="ltr"]')) header = header.parentElement;
+  if (!header || header.tagName === 'MAIN') return null;
+  const span = [...header.querySelectorAll('span[dir="ltr"]')].filter(node => node.textContent.trim().toLowerCase() === at);
+  if (span.length !== 1) return null;
+  while (header && header.tagName !== 'MAIN' && !header.querySelector('a[href$="/following"], a[href$="/about"]'))
+    header = header.parentElement;
+  if (!header || header.tagName === 'MAIN') return null;
+  const link = suffix => [...header.querySelectorAll('a[href]')]
+    .find(a => a.getAttribute('href').toLowerCase() === '/' + handle.toLowerCase() + suffix) || null;
+  const bio = header.querySelector('div[dir="auto"]');
+  const website = [...header.querySelectorAll('a[href^="https://t.co/"]')].find(a => !(bio && bio.contains(a)));
+  const followers = link('/verified_followers') || link('/followers');
+  const following = link('/following');
+  const joined = link('/about');
+  const visible = node => !!node.getClientRects().length;
+  return {name:h1.innerText.trim() || null, bio:bio ? bio.innerText.trim() : '',
+    website:website ? website.innerText.trim() : null,
+    joined:joined && /^Joined\b/.test(joined.innerText.trim()) ? joined.innerText.trim() : null,
+    followers:followers ? followers.innerText : null, following:following ? following.innerText : null,
+    follows_you:[...header.querySelectorAll('span, div')].some(node =>
+      !node.children.length && node.textContent.trim() === 'Follows you' && visible(node)),
+    can_message:[...header.querySelectorAll('[aria-label="Message"]')].some(visible)};
 }"""
 _VISIBLE_SNAPSHOT = "card => (" + _ELIGIBLE_CARD + ")(card) ? (" + _SNAPSHOT + ")(card) : null"
 
@@ -247,7 +353,9 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
     @_safe()
     async def ensure_ready(self):
         await self.check_blocked()
-        await self._wait_visible(self.page.get_by_test_id("SideNav_AccountSwitcher_Button"), timeout_ms=20000)
+        await self._wait_visible(self.page.locator(
+            '[data-testid="SideNav_AccountSwitcher_Button"]:visible, [aria-label="Account menu"]:visible'),
+            timeout_ms=20000)
         return self._result("session_ready", authenticated_navigation=True)
 
     async def verify_session(self):
@@ -309,7 +417,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
     @_safe()
     async def check_blocked(self):
         path = urlsplit(self.page.url).path.lower()
-        if path.startswith(("/i/flow/login", "/login", "/logout")):
+        if path.startswith(("/i/flow/login", "/i/jf/onboarding", "/login", "/logout")):
             raise BrowserBlocked("login_required")
         if path.startswith(("/account/access", "/i/flow/verify", "/challenge")):
             raise BrowserBlocked("challenge")
@@ -440,7 +548,9 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             if status_id(data.get("status_url")) == target:
                 # Bind the current card and primary permalink, never a recyclable
                 # positional row or an embedded quote's controls.
-                primary = self.page.locator('a[href=' + json.dumps(data["status_url"]) + '] ' + _PRIMARY_TIME)
+                href = json.dumps(data["status_url"])
+                primary = self.page.locator('a[href=' + href + '] ' + _PRIMARY_TIME + ', '
+                                            ':scope:not([data-testid="tweet"]) a[href=' + href + ']' + _MODERN_OWN)
                 bound = card.filter(has=primary)
                 if await bound.count() == 1 and await bound.is_visible():
                     matches.append((bound, data))
@@ -456,7 +566,17 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
 
     @staticmethod
     def _target_control(card, testid):
-        return card.locator('[data-testid="' + testid + '"]:not(' + _QUOTED_DESCENDANTS + ')')
+        selector = '[data-testid="' + testid + '"]:not(' + _QUOTED_DESCENDANTS + ')'
+        if testid in _MODERN_CONTROLS:
+            selector += ', ' + _MODERN_CONTROLS[testid] + _MODERN_OWN
+        return card.locator(selector)
+
+    def _menu_confirm(self, testid):
+        control = self.page.get_by_test_id(testid)
+        if testid in _MODERN_MENU_ITEMS:
+            menu = self.page.locator('[role="menu"]:visible')
+            control = control.or_(menu.get_by_role("menuitem", name=_MODERN_MENU_ITEMS[testid], exact=True))
+        return control
 
     async def _verify_profile_target(self, header, handle):
         if await header.count() != 1 or not await header.is_visible() or self.page.url.rstrip("/").lower() != "https://x.com/" + handle.lower():
@@ -481,14 +601,29 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         await self.navigate("https://x.com/home")
         return await self._collect(limit, route="https://x.com/home")
 
+    def _profile_identity(self, handle):
+        exact = re.compile("^@" + re.escape(handle) + "$", re.I)
+        legacy = self.page.get_by_test_id("UserName").filter(has=self.page.get_by_text(exact, exact=True))
+        modern = self.page.locator("main h1").locator('xpath=ancestor::*[.//span[@dir="ltr"]][1]//span[@dir="ltr"]')
+        return legacy.or_(modern.filter(has_text=exact))
+
     @_safe()
     async def get_profile(self, handle):
         handle = _handle(handle)
         await self._navigate_profile(handle)
-        name = self.page.get_by_test_id("UserName").filter(has=self.page.get_by_text(re.compile("^@" + re.escape(handle) + "$", re.I), exact=True))
+        name = self._profile_identity(handle)
         await self._wait_visible(name)
         if await name.count() != 1 or urlsplit(self.page.url).path.rstrip("/").lower() != "/" + handle.lower():
             raise BrowserActionError("profile_mismatch")
+        if await self.page.get_by_test_id("UserName").count():
+            result = await self._legacy_profile(name, handle)
+        else:
+            result = await self._modern_profile(handle)
+        await self.check_blocked()
+        await self._verify_profile_target(name, handle)
+        return result
+
+    async def _legacy_profile(self, name, handle):
         biography = self.page.get_by_test_id("UserDescription")
         raw_name = await name.inner_text()
         result = {"handle": handle, "name": raw_name,
@@ -501,12 +636,21 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         message = self.page.get_by_test_id("sendDMFromProfile")
         result["can_message"] = bool(await message.count() == 1 and await message.is_visible() and await message.is_enabled())
         result["follows_you"] = bool(await self._is_visible(name.get_by_text("Follows you", exact=True)))
-        for relationship in ("followers", "following"):
-            link = self.page.locator(f'a[href="/{handle}/{relationship}"]')
+        for relationship, paths in (("followers", ("verified_followers", "followers")), ("following", ("following",))):
+            link = self.page.locator(", ".join(f'a[href="/{handle}/{path}"]' for path in paths))
             result[relationship + "_count"] = _count(await link.inner_text()) if await link.count() == 1 and await link.is_visible() else None
-        await self.check_blocked()
-        await self._verify_profile_target(name, handle)
         return result
+
+    async def _modern_profile(self, handle):
+        data = await self.page.evaluate(_MODERN_PROFILE, handle)
+        if not isinstance(data, dict):
+            raise BrowserActionError("profile_mismatch")
+        return {"handle": handle, "name": data["name"], "display_name": data["name"] or None,
+                "bio": data["bio"] or "", "url": "https://x.com/" + handle,
+                "location": None, "website": data["website"], "joined": data["joined"],
+                "can_message": bool(data["can_message"]), "follows_you": bool(data["follows_you"]),
+                "followers_count": _count(data["followers"]) if data["followers"] is not None else None,
+                "following_count": _count(data["following"]) if data["following"] is not None else None}
 
     async def _navigate_profile(self, handle, suffix=""):
         if suffix:
@@ -516,8 +660,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             return
 
         async def ready():
-            identity = self.page.get_by_test_id("UserName").filter(
-                has=self.page.get_by_text(re.compile("^@" + re.escape(handle) + "$", re.I), exact=True))
+            identity = self._profile_identity(handle)
             return await identity.count() == 1 and await identity.is_visible()
 
         await self.navigate("https://x.com/" + handle + suffix, refresh=False, ready=ready)
@@ -544,7 +687,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         await self._navigate_profile(handle, suffix)
         if self.page.url.rstrip("/").lower() != target.lower():
             raise BrowserActionError("profile_mismatch")
-        identity = self.page.get_by_test_id("UserName").filter(has=self.page.get_by_text(re.compile("^@" + re.escape(handle) + "$", re.I), exact=True))
+        identity = self._profile_identity(handle)
         await self._wait_visible(identity)
         if await identity.count() != 1:
             raise BrowserActionError("profile_mismatch")
@@ -643,7 +786,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         button = await self._wait_visible(self._target_control(card, "retweet"))
         await self._verify_action_target(card, target)
         await button.click()
-        confirm = await self._wait_visible(self.page.get_by_test_id("retweetConfirm"))
+        confirm = await self._wait_visible(self._menu_confirm("retweetConfirm"))
         await self._verify_action_target(card, target)
         self._before_write()
         await confirm.click()
@@ -729,7 +872,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
     async def _verify_reply_target(self, composer, target, original=None, route=None):
         if route is not None and self.page.url != route:
             raise BrowserActionError("tweet_not_found")
-        originals = composer.locator(_CARD + ':visible:not(' + _QUOTED_DESCENDANTS + ')')
+        originals = composer.locator(_LEGACY_CARD + ':visible:not(' + _QUOTED_DESCENDANTS + ')')
         count = await originals.count()
         if count != 1:
             raise BrowserActionError("tweet_not_found")
