@@ -281,7 +281,7 @@ class ControlsMixin:
         self._before_write()
         await button.click()
         if confirm:
-            button = self.page.get_by_test_id(confirm)
+            button = self._menu_confirm(confirm)
             await self._wait_visible(button)
             await self._control_one(button, check='post_toggle_confirm', expected=confirm, include_folder=False)
             await self._verify_action_target(card, target)

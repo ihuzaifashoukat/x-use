@@ -12,15 +12,25 @@ project follows [semantic versioning](https://semver.org/). See
 
 ### Fixed
 
-- Reads work on X's new web app, which drops almost all `data-testid` hooks
-  ([#51](https://github.com/ihuzaifashoukat/x-use/issues/51)). The session
-  check accepts the `Account menu` button. `get_home_feed`, `search_tweets`,
-  `get_tweet`, `get_bookmarks` and `search_profile` parse the new post cards
-  through their per-post element ids. Accounts that still get the old layout
-  keep using the old selectors. On the new layout, writes (like, repost,
-  reply, post), reads that need the profile header (`get_profile`,
-  `get_profile_posts`, `get_profile_context`) and `get_thread` still stop
-  with `unsupported_dom`, and promoted posts are not yet filtered out of reads.
+- x-use works on X's new web app, which drops almost all `data-testid` hooks
+  ([#51](https://github.com/ihuzaifashoukat/x-use/issues/51)). Accounts that
+  still get the old layout keep using the old selectors.
+  - The session check accepts the `Account menu` button. The new app's login
+    redirect (`/i/jf/onboarding`) reports `login_required`.
+  - `get_home_feed`, `search_tweets`, `search_profile`, `get_tweet`,
+    `get_thread` and `get_bookmarks` read the new post cards. A quoted post
+    never supplies the outer post's id, text or media.
+  - `get_profile`, `get_profile_posts` and `get_profile_context` read the new
+    profile header. `location` is `null` on the new layout.
+  - `like`, `unlike_tweet`, `bookmark_tweet`, `remove_bookmark`, `retweet`
+    and `undo_retweet` use the new toggle buttons and confirm the result from
+    `aria-pressed`.
+  - Still stopping with `unsupported_dom` on the new layout: `post`, `reply`,
+    quote posts, `follow`, `unfollow_profile`, `delete_tweet`, `edit_tweet`,
+    `get_profile_connections`, and the inbox, notification and analytics
+    tools. `created_at` is `null` for posts on the new layout.
+- `get_profile` reads `followers_count` again when X links followers as
+  `/verified_followers`.
 - Opening a conversation by numeric ID on `/i/chat` now searches the native
   Requests and Other request folders when the row is not in the main inbox,
   and searches back into the main inbox from a request folder (for example
