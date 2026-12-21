@@ -14,6 +14,8 @@ _VIEWS = {"all": ("https://x.com/notifications", "All"),
           "mentions": ("https://x.com/notifications/mentions", "Mentions")}
 _ACTION_TYPES = {"followed you": "follow", "liked your post": "like",
                  "liked your reply": "like", "liked 2 of your posts": "like"}
+# The current web app has no primaryColumn element. Its post column is main.
+_MODERN_COLUMN = "main"
 
 _SCOPE = r"""(root, route) => {
   const visible = node => {
@@ -25,7 +27,9 @@ _SCOPE = r"""(root, route) => {
     return true;
   };
   if (location.href!==route || !root.isConnected || !visible(root)) return false;
-  const roots=[...document.querySelectorAll('[data-testid="primaryColumn"]')].filter(visible);
+  // The current web app has no primaryColumn. Its post column is the main element.
+  const legacyRoots=[...document.querySelectorAll('[data-testid="primaryColumn"]')].filter(visible);
+  const roots=legacyRoots.length ? legacyRoots : [...document.querySelectorAll('main')].filter(visible);
   if (roots.length!==1 || roots[0]!==root) return false;
   const name=route.endsWith('/mentions') ? 'Mentions' : 'All';
   const tabs=[...root.querySelectorAll('[role="tab"]')].filter(visible);
@@ -38,7 +42,9 @@ _SCOPE = r"""(root, route) => {
 _WINDOW = r"""(root, args) => {
   const scopeReady = """ + _SCOPE + r""";
   if (!scopeReady(root,args.route)) return {rows:[],scanned:0,scan_truncated:false};
-  const selector = 'article[data-testid="notification"],article[data-testid="tweet"]';
+  // Legacy rows carry a testid. The current web app marks none, so every article in main is a row.
+  const selector = root.hasAttribute('data-testid') ? 'article[data-testid="notification"],article[data-testid="tweet"]' : 'article';
+  const frames = '[data-testid="quoteTweet"],[data-slot="embedded-tweet-frame"]';
   const visible = node => {
     if (!node.getClientRects().length) return false;
     for (let p=node; p; p=p.parentElement) {
@@ -52,36 +58,54 @@ _WINDOW = r"""(root, args) => {
   let scanned=0;
   for (const card of cards.slice(0,200)) {
     scanned++;
-    if (!visible(card) || card.parentElement.closest(selector+',aside,[data-testid="sidebarColumn"],[role="dialog"],[data-testid="placementTracking"],[data-testid="quoteTweet"]')) continue;
-    const own = node => node.closest(selector)===card && visible(node) && !node.closest('[data-testid="quoteTweet"]');
-    if ([...card.querySelectorAll('[data-testid="promotedIndicator"],[data-testid="ad"],[data-testid="promotedTweet"]')].some(own)) continue;
+    if (!visible(card) || card.parentElement.closest(selector+',aside,[data-testid="sidebarColumn"],[role="dialog"],[data-testid="placementTracking"],'+frames)) continue;
+    const own = node => node.closest(selector)===card && visible(node) && !node.closest(frames);
+    if ([...card.querySelectorAll('[data-testid="promotedIndicator"],[data-testid="ad"],[data-testid="promotedTweet"],[id$="-promoted"]')].some(own)) continue;
     const links=[...card.querySelectorAll('a[href]')].filter(own).slice(0,40);
-    const avatars=[...card.querySelectorAll('[data-testid^="UserAvatar-Container-"]')].filter(own).slice(0,20);
+    const legacyAvatars=[...card.querySelectorAll('[data-testid^="UserAvatar-Container-"]')].filter(own).slice(0,20);
+    // The current web app shows each avatar as an image whose alt text is the handle.
+    const avatars=legacyAvatars.length ? legacyAvatars : [...card.querySelectorAll('img[alt^="@"]')].filter(own).slice(0,20);
+    const handleOf = avatar => (avatar.getAttribute('data-testid') || '').startsWith('UserAvatar-Container-')
+      ? avatar.getAttribute('data-testid').slice('UserAvatar-Container-'.length) : (avatar.getAttribute('alt') || '').slice(1);
     const actors=avatars.map(avatar => {
       const href=avatar.closest('a[href]')?.getAttribute('href') || avatar.querySelector('a[href]')?.getAttribute('href');
+      // The current web app also links the visible handle. That text is not the display name.
       const names=[...new Set(links.filter(a=>a.getAttribute('href')===href && !a.contains(avatar) && a.innerText.trim())
-        .map(a=>a.innerText.trim().slice(0,200)))];
-      return {href:href || null,avatar_handle:avatar.getAttribute('data-testid').slice('UserAvatar-Container-'.length),
+        .map(a=>a.innerText.trim().slice(0,200)).filter(text=>!/^@[A-Za-z0-9_]{1,15}$/.test(text)))];
+      return {href:href || null,avatar_handle:handleOf(avatar),
         name:names.length===1 ? names[0] : null};
     });
     const times=[...card.querySelectorAll('time[datetime]')].filter(own).slice(0,2);
-    const texts=[...card.querySelectorAll('[data-testid="tweetText"]')].filter(own).slice(0,2);
-    const media=[...card.querySelectorAll('[data-testid="tweetPhoto"] img')].filter(own).slice(0,4)
+    const textNodes=[...card.querySelectorAll('[data-testid="tweetText"],[id$="-text"],div[dir="auto"][lang]')].filter(own);
+    const texts=textNodes.filter(node=>!textNodes.some(other=>other!==node && other.contains(node))).slice(0,2);
+    const media=[...card.querySelectorAll('[data-testid="tweetPhoto"] img,a[href*="/photo/"] img')].filter(own).slice(0,4)
       .map(img=>({type:'image',url:img.currentSrc || img.src,alt_text:img.alt.slice(0,1000) || null}));
     for (const video of [...card.querySelectorAll('video')].filter(own).slice(0,1)) {
       media.push({type:'video',url:video.poster || null,poster_url:video.poster || null});
     }
-    const kind=card.getAttribute('data-testid')==='tweet' ? 'post' : 'notification';
+    // A post row has the feed card markup. Its ids end in -author, -time or -text.
+    const kind=card.getAttribute('data-testid')==='tweet' || card.getAttribute('role')==='none' ||
+      [...card.querySelectorAll('[id$="-author"],[id$="-time"]')].some(own) ? 'post' : 'notification';
+    // These exact leaf-span phrases were observed as notification action copy.
+    // Never classify a post, preview, quoted post, link, time or media caption.
     const phrases=new Set(['followed you','liked your post','liked your reply','liked 2 of your posts']);
     const actionCopies=kind==='notification' ? [...new Set([...card.querySelectorAll('span')]
       .filter(node=>own(node) && !node.children.length && !node.closest('a,time,[data-testid="tweetText"],[data-testid="tweetPhoto"],figcaption'))
       .map(node=>node.innerText.trim()).filter(text=>phrases.has(text)))] : [];
-    const primary=kind==='post' && times.length===1 ? times[0].closest('a[href*="/status/"]')?.getAttribute('href') : null;
+    // Without a time element, the first plain permalink of the card is the primary link.
+    const plainLinks=links.filter(a=>/^\/[A-Za-z0-9_]{1,15}\/status\/[0-9]+\/?$/.test(a.getAttribute('href')));
+    const primary=kind!=='post' ? null : times.length===1 ? times[0].closest('a[href*="/status/"]')?.getAttribute('href')
+      : (!times.length && plainLinks.length ? plainLinks[0].getAttribute('href') : null);
+    // The current web app shows relative text such as 2h, or a date such as Dec 4, in a bare leaf element.
+    const stamps=[...new Set([...card.querySelectorAll('span,a,div')]
+      .filter(node=>own(node) && !node.children.length && !node.closest('[data-testid="tweetText"],[id$="-text"]'))
+      .map(node=>node.innerText.trim()).filter(text=>/^(?:\d{1,2}[smhdw]|[A-Z][a-z]{2} \d{1,2}(?:, \d{4})?)$/.test(text)))];
     const postLinks=kind==='post' ? (primary ? [primary] : []) : [...new Set(links.map(a=>a.getAttribute('href')).filter(h=>h?.includes('/status/')))].slice(0,10);
     rows.push({row_kind:kind,text:card.innerText.trim().slice(0,12000),actors,
       action_copy:actionCopies.length===1 ? actionCopies[0] : null,
       created_at:times.length===1 ? times[0].getAttribute('datetime') : null,
-      timestamp_text:times.length===1 ? (times[0].parentElement.getAttribute('aria-label') || times[0].innerText).slice(0,200) : null,
+      timestamp_text:times.length===1 ? (times[0].parentElement.getAttribute('aria-label') || times[0].innerText).slice(0,200)
+        : (!times.length && stamps.length===1 ? stamps[0] : null),
       post_text:texts.length===1 ? texts[0].innerText.slice(0,10000) : null,post_links:postLinks,media,
       post_context_partial:texts.length>1 || (kind==='post' && !primary)});
     if (rows.length>=args.maximum) break;
@@ -114,7 +138,7 @@ def _media(items):
 
 def parse_notification_snapshot(snapshot):
     """Normalize only observed row facts; notification semantics stay unknown."""
-    from .page import status_id
+    from .page import _snowflake_time, status_id
     actors, seen = [], set()
     for actor in snapshot.get("actors", [])[:20]:
         if not isinstance(actor, dict):
@@ -150,6 +174,13 @@ def parse_notification_snapshot(snapshot):
             created = None
     except ValueError:
         created = None
+    created_source = "time_datetime" if created else "not_exposed"
+    if created is None and snapshot.get("row_kind") == "post" and len(posts) == 1 and posts[0]["post_id"]:
+        # The current web app has no time element. The post ID holds its creation time.
+        moment = _snowflake_time(posts[0]["post_id"])
+        if moment is not None:
+            created = moment.isoformat().replace("+00:00", "Z")
+            created_source = "post_id_snowflake"
     action = snapshot.get("action_copy")
     event_type = _ACTION_TYPES.get(action, "unknown") if snapshot.get("row_kind") == "notification" and actors else "unknown"
     evidence = {"source": "visible_notification_action_copy", "text": action} if event_type != "unknown" else None
@@ -158,7 +189,7 @@ def parse_notification_snapshot(snapshot):
             "text": snapshot.get("text", ""), "actors": actors, "actors_partial": True,
             "related_posts": posts, "post_context_partial": bool(snapshot.get("post_context_partial")) or
                 any(post["post_id"] is None for post in posts),
-            "created_at": created, "created_at_source": "time_datetime" if created else "not_exposed",
+            "created_at": created, "created_at_source": created_source,
             "timestamp_text": snapshot.get("timestamp_text"), "unread": None, "unread_source": "not_exposed"}
 
 
@@ -170,6 +201,8 @@ class NotificationsMixin:
         if self.page.url != route:
             return None
         roots = await self._visible(self.page.locator('[data-testid="primaryColumn"]'))
+        if not roots:
+            roots = await self._visible(self.page.locator(_MODERN_COLUMN))
         if len(roots) != 1:
             return None
         root = roots[0]

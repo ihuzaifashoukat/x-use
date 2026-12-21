@@ -62,6 +62,13 @@ an action hits the exact post. The 82 tools and their schemas are unchanged.
 - `created_at` falls back to the time held in the post ID when X shows none.
 - `get_profile` reads `followers_count` again when X links followers as
   `/verified_followers`.
+- Notification reads work again on the current X web app (issue #51).
+  The reader takes `main` as the column when `primaryColumn` is absent. An
+  event row is an `article` with a type icon. It reads the action copy
+  (`followed you`, `liked your post`, `liked your reply`), the avatar
+  alt text for the actor, and the liked post preview. A reply or mention
+  is a feed card. Its creation time comes from the post ID. An event row
+  has only a date such as `Dec 5`, so its `created_at` stays `null`.
 - Opening a conversation by numeric ID on `/i/chat` now searches the native
   Requests and Other request folders when the row is not in the main inbox,
   and searches back into the main inbox from a request folder (for example
