@@ -30,10 +30,10 @@ async def _snapshots(column):
     # One evaluation preserves the order of a single rendered sample even when
     # the timeline virtualizes cards. Inspect only visible primary-column cards;
     # exclude quote articles, ads, dialogs and sidebar material before parsing.
-    from .page import _ELIGIBLE_CARD, _SNAPSHOT
+    from .page import _CARDS_IN_COLUMN, _ELIGIBLE_CARD, _SNAPSHOT
 
     expression = "cards => cards.slice(0,100).filter(" + _ELIGIBLE_CARD + ").map(" + _SNAPSHOT + ")"
-    return await column.locator('article[data-testid="tweet"]').evaluate_all(expression)
+    return await column.locator(_CARDS_IN_COLUMN).evaluate_all(expression)
 
 
 async def read_thread(browser, tweet_url, limit=20):
@@ -50,7 +50,7 @@ async def read_thread(browser, tweet_url, limit=20):
     _, _, focal = await browser._target(tweet_url, wait_for_target=True)
     if status_id(browser.page.url) != focal:
         raise BrowserActionError("tweet_not_found")
-    column = browser.page.get_by_test_id("primaryColumn")
+    column = await browser._primary_column()
     if await column.count() != 1 or not await column.is_visible():
         raise BrowserActionError("unsupported_dom")
 

@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 from xuse.browser.errors import BrowserActionError, BrowserBlocked, SessionError
-from xuse.browser.page import XBrowser, status_id, tweet_from_snapshot, validate_x_url
+from xuse.browser.page import _ACCOUNT_MENU, _CARD, XBrowser, status_id, tweet_from_snapshot, validate_x_url
 
 
 @pytest.mark.parametrize("url", [
@@ -92,6 +92,12 @@ class Locator:
     def filter(self, **kwargs):
         return self
 
+    def and_(self, other):
+        return self
+
+    def or_(self, other):
+        return self
+
 
 class Page:
     def __init__(self, snapshots=None, confirm_clicks=True, url="https://x.com/home", response_status=200):
@@ -112,12 +118,12 @@ class Page:
         return type("Response", (), {"status": self.response_status})()
 
     def locator(self, key):
-        if key == 'article[data-testid="tweet"]':
+        if key == _CARD:
             return Locator(self, key, bool(self.cards), children=self.cards)
-        return Locator(self, key)
+        return Locator(self, key, key == _ACCOUNT_MENU)
 
     def get_by_test_id(self, key):
-        return Locator(self, key, key == "SideNav_AccountSwitcher_Button")
+        return Locator(self, key)
 
     def get_by_text(self, *args, **kwargs):
         return Locator(self, "text")

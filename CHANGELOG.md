@@ -12,6 +12,19 @@ project follows [semantic versioning](https://semver.org/). See
 
 ### Fixed
 
+- Post, profile and thread reads work again on the current X web app, which
+  has no `data-testid` hooks (issue #51). The session gate finds the
+  `Account menu` button. Post cards are `article` elements in `main`. The
+  primary permalink is the first plain `/handle/status/ID` link outside an
+  embedded post. Counts come from the exact aria label of the count group, and
+  counts that X leaves out read as zero. Creation time comes from the post ID,
+  because the app shows only relative text. The profile reader finds the name
+  in the `h1`, the bio in the header block, and the location, website and
+  joined rows by their icon. The follower count accepts the
+  `/verified_followers` link. Promoted posts, embedded posts and the sidebar
+  stay out of results. A logged-out landing page now reports `login_required`
+  and not `unsupported_dom`. The legacy markup still works. Notifications,
+  chat and all writes still need the legacy markup and fail closed.
 - Opening a conversation by numeric ID on `/i/chat` now searches the native
   Requests and Other request folders when the row is not in the main inbox,
   and searches back into the main inbox from a request folder (for example

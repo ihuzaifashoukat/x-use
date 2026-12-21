@@ -8,7 +8,7 @@ import functools
 import json
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -20,15 +20,25 @@ from .messaging import MessagingMixin
 from .notifications import NotificationsMixin
 from .controls import ControlsMixin
 
+_ACCOUNT_MENU = ('[data-testid="SideNav_AccountSwitcher_Button"]:visible, '
+                 'button[aria-label="Account menu"]:visible')
 _HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 _STATUS = re.compile(r"^/(?:[A-Za-z0-9_]{1,15}|i/web)/status/([0-9]+)(?:/(?:photo|video)/[0-9]+)?/?$")
 _COUNT = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([KMB])?", re.I)
-_CARD = 'article[data-testid="tweet"]'
-_QUOTED_DESCENDANTS = '[data-testid="quoteTweet"] *, div[role="link"] *, article[data-testid="tweet"] article[data-testid="tweet"] *'
+# X serves two web apps. The legacy app marks cards with data-testid. The
+# current app keeps one data-testid and uses semantic markup instead: article
+# elements inside main, aria labels on the count group, role=link embedded posts
+# and id suffixes such as -social and -promoted. Both layouts are accepted.
+_CARD = 'article[data-testid="tweet"], main article:not([data-testid])'
+_CARDS_IN_COLUMN = 'article[data-testid="tweet"], article:not([data-testid])'
+_EMBEDDED = '[data-testid="quoteTweet"], [data-slot="embedded-tweet-frame"], div[role="link"]'
+_QUOTED_DESCENDANTS = ('[data-testid="quoteTweet"] *, [data-slot="embedded-tweet-frame"] *, div[role="link"] *, '
+                       'article article *')
 _PRIMARY_TIME = 'time:not(' + _QUOTED_DESCENDANTS + ')'
 _ELIGIBLE_CARD = r"""card => {
   if (!card.getClientRects().length || card.parentElement.closest(
-    'article[data-testid="tweet"], [data-testid="quoteTweet"], div[role="link"], ' +
+    'article[data-testid="tweet"], article:not([data-testid]), [data-testid="quoteTweet"], ' +
+    '[data-slot="embedded-tweet-frame"], div[role="link"], ' +
     'aside, [data-testid="sidebarColumn"], [role="dialog"], ' +
     '[data-testid="placementTracking"], [data-testid="promotedTweet"]')) return false;
   for (let node=card; node; node=node.parentElement) {
@@ -36,12 +46,18 @@ _ELIGIBLE_CARD = r"""card => {
     if (style.display === 'none' || style.visibility === 'hidden' ||
         style.visibility === 'collapse' || style.opacity === '0') return false;
   }
+  const own = node => node.closest('article') === card &&
+    !node.closest('[data-testid="quoteTweet"], [data-slot="embedded-tweet-frame"], div[role="link"]');
   const markers=[...card.querySelectorAll(
-    '[data-testid="promotedIndicator"], [data-testid="ad"], [data-testid="socialContext"]'
-  )].filter(node => node.closest('article[data-testid="tweet"]') === card &&
-    !node.closest('[data-testid="quoteTweet"], div[role="link"]'));
-  return !markers.some(node => node.dataset.testid !== 'socialContext' ||
-    /^(?:Ad|Promoted)$/i.test(node.textContent.trim()));
+    '[data-testid="promotedIndicator"], [data-testid="ad"], [data-testid="socialContext"], ' +
+    '[id$="-promoted"], [id$="-social"]'
+  )].filter(own);
+  const context = node => node.dataset.testid === 'socialContext' || /-social$/.test(node.id);
+  if (markers.some(node => !context(node) || /^(?:Ad|Promoted)$/i.test(node.textContent.trim()))) return false;
+  // A promoted label can also be a bare span in the header row.
+  return ![...card.querySelectorAll('span')].some(node => !node.children.length &&
+    /^(?:Ad|Promoted)$/.test(node.textContent.trim()) && own(node) &&
+    !node.closest('a, button, [data-testid="tweetText"], div[dir="auto"][lang]'));
 }"""
 
 
@@ -102,6 +118,26 @@ def _https(value):
         return None
 
 
+_SNOWFLAKE_EPOCH_MS = 1288834974657
+_FIRST_SNOWFLAKE = 29700859247
+
+
+def _snowflake_time(tweet_id):
+    """Creation time that a post ID carries, or None for an ID that is too old.
+
+    The current X web app shows only relative text such as "2h" and has no
+    time element with a datetime attribute. The high bits of the post ID hold
+    the exact creation time in milliseconds since the Snowflake epoch.
+    """
+    try:
+        value = int(tweet_id)
+        if value < _FIRST_SNOWFLAKE:
+            return None
+        return datetime.fromtimestamp(((value >> 22) + _SNOWFLAKE_EPOCH_MS) / 1000, tz=timezone.utc)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
 def tweet_from_snapshot(data):
     """Convert a credential-free card snapshot to the existing ScrapedTweet model."""
     if not isinstance(data, dict):
@@ -117,6 +153,8 @@ def tweet_from_snapshot(data):
             created = datetime.fromisoformat(data["created_at"].replace("Z", "+00:00"))
         except (ValueError, TypeError, AttributeError):
             pass
+    if created is None:
+        created = _snowflake_time(tweet_id)
     media = []
     seen = set()
     for item in (data.get("media") or [])[:16]:
@@ -159,22 +197,44 @@ def tweet_from_snapshot(data):
 
 
 # A time's parent permalink identifies the primary tweet. Selecting arbitrary
-# /status/ links can accidentally operate on an embedded quoted post.
+# /status/ links can accidentally operate on an embedded quoted post. The
+# current app has no time element, so the first plain /handle/status/ID link
+# outside an embedded post is the primary permalink: the header link in a feed
+# card and the footer link in a detail view. Photo and analytics links end in a
+# suffix and never match.
 _SNAPSHOT = r"""card => {
-  const own = node => node.closest('article[data-testid="tweet"]') === card &&
-    !node.closest('[data-testid="quoteTweet"], div[role="link"]');
+  const own = node => node.closest('article') === card &&
+    !node.closest('[data-testid="quoteTweet"], [data-slot="embedded-tweet-frame"], div[role="link"]');
   const first = selector => [...card.querySelectorAll(selector)].find(own);
+  const plain = /^\/[A-Za-z0-9_]{1,15}\/status\/[0-9]+\/?$/;
   const time = first('time');
-  const primary = time && time.closest('a[href*="/status/"]');
-  const text = first('[data-testid="tweetText"]');
+  const primary = time ? time.closest('a[href*="/status/"]')
+    : [...card.querySelectorAll('a[href]')].find(node => own(node) && plain.test(node.getAttribute('href')));
+  const text = first('[data-testid="tweetText"], [id$="-text"], div[dir="auto"][lang]');
   const user = first('[data-testid="User-Name"]');
   const strings = user ? [...user.querySelectorAll('span')].map(x => x.textContent) : [];
-  const handle = strings.find(x => /^@[A-Za-z0-9_]{1,15}$/.test(x)) || null;
+  let handle = strings.find(x => /^@[A-Za-z0-9_]{1,15}$/.test(x)) || null;
+  let name = strings.find(x => x && !x.startsWith('@') && x !== 'Â·') || null;
+  if (!handle) {
+    const node = [...card.querySelectorAll('span[dir="ltr"]')]
+      .find(x => own(x) && /^@[A-Za-z0-9_]{1,15}$/.test(x.textContent.trim()));
+    handle = node ? node.textContent.trim() : null;
+    const label = handle && [...card.querySelectorAll('a[href^="/"] > div[dir="auto"]')].find(x => own(x) &&
+      x.parentElement.getAttribute('href').toLowerCase() === '/' + handle.slice(1).toLowerCase());
+    name = label ? label.textContent.trim() : name;
+  }
+  // The current app puts exact counts in one aria label, for example
+  // "12 replies, 5 reposts, 107 likes". It leaves out counts that are zero.
+  const summary = [...card.querySelectorAll('[role="group"][aria-label]')].filter(own)
+    .map(x => x.getAttribute('aria-label'))
+    .find(x => /\b(?:repl(?:y|ies)|reposts?|likes?|views?|bookmarks?)\b/i.test(x)) || null;
+  const number = re => summary === null ? null : ((summary.match(re) || [])[1] || null);
+  const stat = re => summary === null ? null : (number(re) || '0');
   const count = name => {
     const node = first(`[data-testid="${name}"]`);
     return node ? (node.textContent || node.getAttribute('aria-label') || '') : null;
   };
-  const media = [...card.querySelectorAll('[data-testid="tweetPhoto"] img')]
+  const media = [...card.querySelectorAll('[data-testid="tweetPhoto"] img, a[href*="/photo/"] img')]
     .filter(own)
     .map(x => ({type:'image',url:x.src,alt_text:x.alt || null}));
   for (const video of card.querySelectorAll('video')) {
@@ -182,19 +242,23 @@ _SNAPSHOT = r"""card => {
       const src = video.currentSrc || video.src ||
         (video.querySelector('source[src]') || {}).src || null;
       const source = src && src.startsWith('https://') ? src : null;
-      media.push({type:'video',url:video.poster || source,poster_url:video.poster || null,
+      const thumb = (video.closest('[role="group"]') || video.parentElement).querySelector('img[alt="Video thumbnail"]');
+      const poster = video.poster || (thumb && thumb.src) || null;
+      media.push({type:'video',url:poster || source,poster_url:poster,
         source_url:source,alt_text:video.getAttribute('aria-label') || null});
     }
   }
-  const avatar = first('[data-testid^="UserAvatar-Container"] img');
+  const avatar = first('[data-testid^="UserAvatar-Container"] img, img[alt^="@"]');
   const analytics = first('a[href$="/analytics"]');
   return {status_url:primary && primary.getAttribute('href'),
-    text:text ? text.innerText : '', handle,
-    name:strings.find(x => x && !x.startsWith('@') && x !== 'Â·') || null,
+    text:text ? text.innerText : '', handle, name,
     created_at:time && time.getAttribute('datetime'),
-    verified:!!(user && user.querySelector('[data-testid="icon-verified"]')),
-    reply_count:count('reply'),retweet_count:count('retweet') ?? count('unretweet'),
-    like_count:count('like') ?? count('unlike'),view_count:analytics ? analytics.textContent : null,
+    verified:!!(user && user.querySelector('[data-testid="icon-verified"]')) ||
+      !!first('[aria-label="Verified account"]'),
+    reply_count:count('reply') ?? stat(/([0-9][0-9,.]*[KMB]?)\s+repl/i),
+    retweet_count:count('retweet') ?? count('unretweet') ?? stat(/([0-9][0-9,.]*[KMB]?)\s+repost/i),
+    like_count:count('like') ?? count('unlike') ?? stat(/([0-9][0-9,.]*[KMB]?)\s+like/i),
+    view_count:analytics ? analytics.textContent : number(/([0-9][0-9,.]*[KMB]?)\s+view/i),
     profile_image_url:avatar && avatar.src, media};
 }"""
 _VISIBLE_SNAPSHOT = "card => (" + _ELIGIBLE_CARD + ")(card) ? (" + _SNAPSHOT + ")(card) : null"
@@ -247,7 +311,9 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
     @_safe()
     async def ensure_ready(self):
         await self.check_blocked()
-        await self._wait_visible(self.page.get_by_test_id("SideNav_AccountSwitcher_Button"), timeout_ms=20000)
+        # The current app has no test id here. Its account button is named
+        # "Account menu", and a second hidden copy can sit in the page header.
+        await self._wait_visible(self.page.locator(_ACCOUNT_MENU), timeout_ms=20000)
         return self._result("session_ready", authenticated_navigation=True)
 
     async def verify_session(self):
@@ -319,6 +385,10 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             ("account_locked", self.page.get_by_text(re.compile(r"^(?:Your account is locked|Your account is suspended|Account suspended|Your account has been locked)$", re.I))),
             ("rate_limited", self.page.get_by_text(re.compile(r"^(?:Rate limit exceeded|You are rate limited|You have reached your daily limit.*)$", re.I))),
             ("login_required", self.page.get_by_test_id("loginButton")),
+            # The current app shows these sign-in choices on the logged-out
+            # landing page, which an expired session redirects to.
+            ("login_required", self.page.get_by_text(re.compile(r"^Continue with (?:phone|Google|Apple)$", re.I))
+             .and_(self.page.locator(":not(article *)"))),
         ]
         if path.startswith(("/messages", "/i/chat")):
             checks.extend([
@@ -440,7 +510,11 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             if status_id(data.get("status_url")) == target:
                 # Bind the current card and primary permalink, never a recyclable
                 # positional row or an embedded quote's controls.
-                primary = self.page.locator('a[href=' + json.dumps(data["status_url"]) + '] ' + _PRIMARY_TIME)
+                href = json.dumps(data["status_url"])
+                # The legacy app wraps a time element in the permalink. The
+                # current app has no time element, so the link is the proof.
+                primary = self.page.locator('a[href=' + href + '] ' + _PRIMARY_TIME + ', a[href=' + href +
+                                            ']:not(' + _QUOTED_DESCENDANTS + '):not(:has(time))')
                 bound = card.filter(has=primary)
                 if await bound.count() == 1 and await bound.is_visible():
                     matches.append((bound, data))
@@ -481,28 +555,63 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         await self.navigate("https://x.com/home")
         return await self._collect(limit, route="https://x.com/home")
 
+    def _profile_name(self, handle):
+        """Locate the one name block of a profile that shows the exact handle.
+
+        The legacy app marks it with a test id. The current app has none: the
+        h1 holds the display name, and its nearest ancestor that holds a
+        left-to-right span is the block that also holds the handle.
+        """
+        at_handle = self.page.get_by_text(re.compile("^@" + re.escape(handle) + "$", re.I), exact=True)
+        legacy = self.page.get_by_test_id("UserName").filter(has=at_handle)
+        current = self.page.locator(
+            'xpath=//main//h1[@dir="auto"][normalize-space()][not(ancestor::*[@data-testid="primaryColumn"])]'
+            '/ancestor::*[.//span[@dir="ltr"]][1]').filter(has=at_handle)
+        return legacy.or_(current)
+
+    async def _primary_column(self):
+        """The legacy primary column, or main in the current app."""
+        legacy = self.page.get_by_test_id("primaryColumn")
+        return legacy if await legacy.count() else self.page.locator("main")
+
     @_safe()
     async def get_profile(self, handle):
         handle = _handle(handle)
         await self._navigate_profile(handle)
-        name = self.page.get_by_test_id("UserName").filter(has=self.page.get_by_text(re.compile("^@" + re.escape(handle) + "$", re.I), exact=True))
+        name = self._profile_name(handle)
         await self._wait_visible(name)
         if await name.count() != 1 or urlsplit(self.page.url).path.rstrip("/").lower() != "/" + handle.lower():
             raise BrowserActionError("profile_mismatch")
-        biography = self.page.get_by_test_id("UserDescription")
+        # The current app has no bio test id. The profile header is the nearest
+        # ancestor of the name that holds the following link. Its bio is the one
+        # auto-direction block that is not inside a link or button. More than
+        # one match is ambiguous, so the bio stays empty. The page title above
+        # the header has a similar block, which is why the header scopes it.
+        header = name.locator('xpath=ancestor::*[.//a[contains(@href, "/following")]][1]')
+        biography = self.page.get_by_test_id("UserDescription").or_(header.locator(
+            'div[dir="auto"]:not([data-testid="primaryColumn"] *):not(a *):not(button *):not([role="tablist"] *)'))
         raw_name = await name.inner_text()
         result = {"handle": handle, "name": raw_name,
                   "display_name": re.split("@" + re.escape(handle), raw_name, maxsplit=1, flags=re.I)[0].strip() or None,
                   "bio": await biography.inner_text() if await biography.count() == 1 else "",
                   "url": "https://x.com/" + handle}
-        for field, testid in (("location", "UserLocation"), ("website", "UserUrl"), ("joined", "UserJoinDate")):
-            locator = self.page.get_by_test_id(testid)
+        for field, testid, icon in (("location", "UserLocation", "icon-location-pin"), ("website", "UserUrl", "icon-link"),
+                                    ("joined", "UserJoinDate", "icon-calendar")):
+            locator = self.page.get_by_test_id(testid).or_(
+                self.page.locator(f'main svg[data-icon="{icon}"]:not(article *) + *'))
             result[field] = await locator.inner_text() if await locator.count() == 1 and await locator.is_visible() else None
-        message = self.page.get_by_test_id("sendDMFromProfile")
+        message = self.page.get_by_test_id("sendDMFromProfile").or_(
+            self.page.locator("main").get_by_role("button", name="Message", exact=True).and_(self.page.locator(":not(article *)")))
         result["can_message"] = bool(await message.count() == 1 and await message.is_visible() and await message.is_enabled())
-        result["follows_you"] = bool(await self._is_visible(name.get_by_text("Follows you", exact=True)))
+        result["follows_you"] = bool(await self._is_visible(name.get_by_text("Follows you", exact=True)) or
+                                     await self._is_visible(self.page.locator("main").get_by_text("Follows you", exact=True)
+                                                            .and_(self.page.locator(":not(article *)"))))
         for relationship in ("followers", "following"):
-            link = self.page.locator(f'a[href="/{handle}/{relationship}"]')
+            selector = f'a[href="/{handle}/{relationship}"]'
+            if relationship == "followers":
+                # The current app links the follower count to the verified tab.
+                selector += f', a[href="/{handle}/verified_followers"]'
+            link = self.page.locator(selector)
             result[relationship + "_count"] = _count(await link.inner_text()) if await link.count() == 1 and await link.is_visible() else None
         await self.check_blocked()
         await self._verify_profile_target(name, handle)
@@ -516,8 +625,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             return
 
         async def ready():
-            identity = self.page.get_by_test_id("UserName").filter(
-                has=self.page.get_by_text(re.compile("^@" + re.escape(handle) + "$", re.I), exact=True))
+            identity = self._profile_name(handle)
             return await identity.count() == 1 and await identity.is_visible()
 
         await self.navigate("https://x.com/" + handle + suffix, refresh=False, ready=ready)
@@ -544,7 +652,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         await self._navigate_profile(handle, suffix)
         if self.page.url.rstrip("/").lower() != target.lower():
             raise BrowserActionError("profile_mismatch")
-        identity = self.page.get_by_test_id("UserName").filter(has=self.page.get_by_text(re.compile("^@" + re.escape(handle) + "$", re.I), exact=True))
+        identity = self._profile_name(handle)
         await self._wait_visible(identity)
         if await identity.count() != 1:
             raise BrowserActionError("profile_mismatch")
@@ -729,7 +837,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
     async def _verify_reply_target(self, composer, target, original=None, route=None):
         if route is not None and self.page.url != route:
             raise BrowserActionError("tweet_not_found")
-        originals = composer.locator(_CARD + ':visible:not(' + _QUOTED_DESCENDANTS + ')')
+        originals = composer.locator(':is(' + _CARD + '):visible:not(' + _QUOTED_DESCENDANTS + ')')
         count = await originals.count()
         if count != 1:
             raise BrowserActionError("tweet_not_found")
