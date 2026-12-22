@@ -7,6 +7,8 @@ import time
 from collections import Counter, OrderedDict
 from contextlib import asynccontextmanager
 
+from .executor import ToolError
+
 CACHEABLE_READS = frozenset({
     "get_profile", "get_profile_context", "get_profile_posts", "get_profile_connections",
     "get_tweet", "get_thread", "search_tweets", "search_profile", "get_home_feed", "get_bookmarks",
@@ -57,12 +59,19 @@ class ReadCache:
         self._epochs[account] += 1
 
     @asynccontextmanager
-    async def flight(self, key):
+    async def flight(self, key, timeout):
+        """Hold the only slot for this read, waiting no longer than one tool call may take."""
         lock, waiting = self._flights.get(key, (asyncio.Lock(), 0))
         self._flights[key] = lock, waiting + 1
         try:
-            async with lock:
+            try:
+                await asyncio.wait_for(lock.acquire(), timeout)
+            except asyncio.TimeoutError:
+                raise ToolError("An identical read is still running. Try again shortly.", reason="tool_timeout") from None
+            try:
                 yield
+            finally:
+                lock.release()
         finally:
             lock, waiting = self._flights[key]
             if waiting == 1:

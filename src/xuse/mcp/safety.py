@@ -11,7 +11,7 @@ import re
 import sqlite3
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -213,9 +213,20 @@ class SafetyStore:
             db.execute("DELETE FROM pause_versions WHERE account=?", (account,))
             return True
 
-    def check_pause(self, account, *, read_operation=None):
+    def _pause_reason(self, account):
+        """Read the durable pause without the write lock and file checks that a ledger change needs."""
+        query = "SELECT reason FROM pauses WHERE account=?"
+        if self._ready:
+            try:
+                with closing(sqlite3.connect(Path(self.path).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)) as db:
+                    return db.execute(query, (account,)).fetchone()
+            except sqlite3.OperationalError:
+                pass
         with self._db() as db:
-            pause = db.execute("SELECT reason FROM pauses WHERE account=?", (account,)).fetchone()
+            return db.execute(query, (account,)).fetchone()
+
+    def check_pause(self, account, *, read_operation=None):
+        pause = self._pause_reason(account)
         if pause and not (pause[0] == "pin_required" and read_operation in self.PIN_SAFE_READS):
             raise PolicyError("Account actions are paused.", reason=pause[0])
 

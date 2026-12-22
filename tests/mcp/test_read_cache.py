@@ -4,7 +4,9 @@ import asyncio
 import pytest
 
 from test_playwright_integration import async_server  # noqa: F401
+from xuse.browser.errors import SessionError
 from xuse.mcp.browser_bridge import browser_call
+from xuse.mcp.executor import ToolError
 from xuse.mcp.read_cache import MISS, ReadCache
 from xuse.mcp.safety import PolicyError
 
@@ -91,6 +93,47 @@ async def test_a_session_change_forgets_the_accounts_reads(ctx):
     await browser_call(ctx, "acc1", "get_tweet", "u")
     generation[0] += 1
     assert await browser_call(ctx, "acc1", "get_tweet", "u") == [{"n": 2}]
+
+
+@pytest.mark.parametrize("change", ["removed", "disabled", "replaced"])
+async def test_a_waiting_twin_never_outlives_an_account_change(ctx, change):
+    release, generation, original = asyncio.Event(), [0], ctx.session_pool.find_account_dict
+
+    async def read(url):
+        ctx.reads.append(url)
+        if len(ctx.reads) == 1:
+            await release.wait()
+        return [f"private-{len(ctx.reads)}"]
+
+    def find(account):
+        if release.is_set() and change == "removed":
+            raise SessionError("unknown_account")
+        return {**original(account), **({"is_active": False} if release.is_set() and change == "disabled" else {})}
+
+    ctx.session_pool.browser.get_bookmarks = read
+    ctx.session_pool.find_account_dict = find
+    ctx.session_pool.generation = lambda account: generation[0]
+    twins = [asyncio.create_task(browser_call(ctx, "acc1", "get_bookmarks", 5)) for _ in range(2)]
+    while not ctx.reads or not ctx.read_cache._flights:
+        await asyncio.sleep(0.01)
+    generation[0] += 1
+    release.set()
+    _, twin = await asyncio.gather(*twins, return_exceptions=True)
+    assert twin == ["private-2"] if change == "replaced" else isinstance(twin, (SessionError, ToolError))
+
+
+async def test_waiting_for_a_twin_respects_the_tool_timeout(ctx):
+    ctx.config_loader.settings.setdefault("mcp", {})["tool_timeout_seconds"] = 0.2
+
+    async def stuck(url):
+        ctx.reads.append(url)
+        await asyncio.sleep(60)
+
+    ctx.session_pool.browser.get_tweet = stuck
+    started = asyncio.get_running_loop().time()
+    results = await asyncio.gather(*(browser_call(ctx, "acc1", "get_tweet", "u") for _ in range(4)), return_exceptions=True)
+    assert [getattr(result, "reason", None) for result in results] == ["tool_timeout"] * 4
+    assert asyncio.get_running_loop().time() - started < 2 and not ctx.read_cache._flights
 
 
 async def test_a_paused_account_gets_no_remembered_reads(ctx):

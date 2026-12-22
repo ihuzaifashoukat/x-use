@@ -29,7 +29,7 @@ from .errors import SessionError
 
 logger = logging.getLogger(__name__)
 _PROCESS_DRAIN_TIMEOUT_SECONDS = 10.0
-_MISSING_BROWSER = re.compile(r"Executable doesn't exist|distribution '\w+' is not found", re.I)
+_MISSING_BROWSER = re.compile(r"(?:BrowserType\.launch: )?(?:Executable doesn't exist|Chromium distribution '\w+' is not found)", re.I)
 
 
 class _ProcessInspector:
@@ -1034,7 +1034,7 @@ class PlaywrightSessionPool:
             try:
                 return await runtime.chromium.launch(**options, **({"channel": channel} if channel else {}))
             except Exception as error:
-                if not _MISSING_BROWSER.search(str(error)):
+                if not _MISSING_BROWSER.match(str(error)):
                     raise
             logger.warning("%s is not installed; trying the next browser.", channel or "The bundled Chromium")
         raise SessionError("browser_unavailable")

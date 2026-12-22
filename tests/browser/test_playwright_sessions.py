@@ -1146,7 +1146,10 @@ async def test_a_missing_bundled_browser_falls_back_to_an_installed_one(make_poo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("channel,message", [("msedge", "Chromium distribution 'msedge' is not found"), (None, "crashed")])
+@pytest.mark.parametrize("channel,message", [
+    ("msedge", "Chromium distribution 'msedge' is not found"), (None, "crashed"),
+    (None, "BrowserType.launch: Target closed\nlogs: Executable doesn't exist"),
+])
 async def test_a_chosen_or_crashing_browser_is_never_replaced(make_pool, channel, message):
     pool, runtime = make_pool()
     pool.config_loader.settings.update(mcp={"browser_channel": channel})
