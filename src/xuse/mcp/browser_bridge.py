@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from xuse.browser.errors import BrowserActionError
 
 from .executor import ToolError, resolve_account, require_active
+from .read_cache import MISS
 
 logger = logging.getLogger(__name__)
 # Refusals raised strictly before any composer or send action on X.
@@ -97,7 +98,36 @@ async def _settled_thread_call(function, *args, action_id=None, **kwargs):
 
 
 async def browser_call(ctx, account, operation, *args, kind="read", action_context=None, recipient_validator=None, recovery_read=False, **kwargs):
-    account = resolve_account(ctx, account)[0]
+    """Run one browser action, answering a repeated public read from memory."""
+    account, raw, _ = resolve_account(ctx, account)
+    cache = ctx.read_cache
+    if cache is None:
+        return await _browser_call(ctx, account, operation, *args, kind=kind, action_context=action_context,
+                                   recipient_validator=recipient_validator, recovery_read=recovery_read, **kwargs)
+    if kind != "read" or recovery_read:
+        cache.invalidate(account)
+        try:
+            return await _browser_call(ctx, account, operation, *args, kind=kind, action_context=action_context,
+                                       recipient_validator=recipient_validator, recovery_read=recovery_read, **kwargs)
+        finally:
+            cache.invalidate(account)
+    generation = getattr(ctx.session_pool, "generation", lambda _: 0)(account)
+    key = cache.key(account, generation, operation, args, kwargs)
+    if key is None:
+        return await _browser_call(ctx, account, operation, *args, **kwargs)
+    require_active(raw, account)
+    async with cache.flight(key):
+        result = cache.get(key)
+        if result is not MISS:
+            if ctx.safety_store is not None:
+                await asyncio.to_thread(ctx.safety_store.check_pause, account, read_operation=operation)
+            return result
+        result = await _browser_call(ctx, account, operation, *args, **kwargs)
+        cache.put(key, result)
+        return result
+
+
+async def _browser_call(ctx, account, operation, *args, kind="read", action_context=None, recipient_validator=None, recovery_read=False, **kwargs):
     timeout = ctx.config_loader.get_setting("mcp.tool_timeout_seconds", 180)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
         raise ToolError("mcp.tool_timeout_seconds must be a finite positive number.")

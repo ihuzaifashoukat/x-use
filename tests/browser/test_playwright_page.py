@@ -95,6 +95,9 @@ class Locator:
     def filter(self, **kwargs):
         return self
 
+    def or_(self, other):
+        return self if self.visible else other
+
 
 class Page:
     def __init__(self, snapshots=None, confirm_clicks=True, url="https://x.com/home", response_status=200):

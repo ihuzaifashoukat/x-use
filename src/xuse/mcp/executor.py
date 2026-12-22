@@ -58,6 +58,7 @@ class Ctx:
     queue_config: Optional[QueueConfig] = None
     queue_runner: Optional[QueueRunner] = None
     safety_store: Any = None
+    read_cache: Any = None
     outreach_store: Any = None
     thread_store: Any = None
 

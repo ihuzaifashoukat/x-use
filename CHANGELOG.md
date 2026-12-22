@@ -10,8 +10,21 @@ project follows [semantic versioning](https://semver.org/). See
 
 ## [Unreleased]
 
+### Changed
+
+- An identical public read within 30 seconds is answered from memory. It does
+  not contact X and uses no action budget. Identical reads that arrive together
+  share one page load. Writes, session changes and `resume_account_actions`
+  clear the account's remembered reads. Set `mcp.read_cache_seconds` to change
+  the time, or to `0` to turn this off.
+- Each page safety check asks the browser once instead of up to eight times.
+
 ### Fixed
 
+- x-use starts installed Chrome or Edge when the bundled Chromium is missing,
+  for example after a Patchright update. It used to stop with
+  `browser_unavailable`, which looked like a login problem. If no browser can
+  start, the error now says how to fix it.
 - x-use works on X's new web app, which drops almost all `data-testid` hooks
   ([#51](https://github.com/ihuzaifashoukat/x-use/issues/51)). Accounts that
   still get the old layout keep using the old selectors.

@@ -465,6 +465,8 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                 ("pin_required", self.page.locator('input[name="pin"], input[autocomplete="one-time-code"], input[data-testid*="pin"], input[type="password"]')),
                 ("pin_required", self.page.get_by_text(re.compile(r"^(?:Enter (?:your )?(?:PIN|passcode)|Unlock your messages)$", re.I))),
             ])
+        if not await functools.reduce(lambda union, locator: union.or_(locator), [locator for _, locator in checks]).count():
+            return
         for reason, locator in checks:
             if await self._any_visible(locator):
                 raise BrowserBlocked(reason)

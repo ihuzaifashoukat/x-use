@@ -110,6 +110,7 @@
     "cold_start_timeout_seconds": 180,
     "tool_timeout_seconds": 180,
     "messaging_timeout_seconds": 60,
+    "read_cache_seconds": 30,
     "safety_file": "data/action_safety.sqlite3",
     "outreach_file": "data/outreach.sqlite3",
     "safety": {

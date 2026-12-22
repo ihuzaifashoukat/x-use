@@ -200,6 +200,8 @@ def create_server(
         safety_path = Path(mcp_cfg.get("safety_file", "data/action_safety.sqlite3"))
         ctx.safety_store = SafetyStore(safety_path if safety_path.is_absolute() else PROJECT_ROOT / safety_path,
                                        mcp_cfg.get("safety", {}))
+    from .read_cache import ReadCache
+    ctx.read_cache = ReadCache(mcp_cfg.get("read_cache_seconds", 30))
     from xuse.outreach import OutreachStore
     outreach_path = Path(mcp_cfg.get("outreach_file", "data/outreach.sqlite3"))
     ctx.outreach_store = outreach_store if outreach_store is not None else OutreachStore(
