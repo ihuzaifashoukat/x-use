@@ -107,6 +107,12 @@ def guard(fn):
                     "Stopped before any composer or send action; accept it with "
                     "manage_conversation(operation='accept_request') and then approve the draft again."
                 )
+            if isinstance(e, BrowserSessionError) and e.reason == "browser_unavailable":
+                result["error"]["recovery"] = (
+                    "The browser did not start, so the cookies were not tried. Install the bundled browser with "
+                    "`python -m patchright install chromium`, or set mcp.browser_channel to chrome or msedge. "
+                    "Then restart the MCP server."
+                )
             if isinstance(e, BrowserSessionError) and getattr(e, "reason", None) == "session_expired":
                 result["error"]["recovery"] = "Close the session and refresh cookies if needed. Restart the MCP server if its browser disconnected, then resume account actions."
             return failure(result)

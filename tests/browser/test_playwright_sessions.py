@@ -1117,3 +1117,49 @@ async def test_original_browser_block_is_preserved_when_process_drain_cannot_fin
     finally:
         pool._process_guard = None
         await pool.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("installed", ["chrome", "msedge", None])
+async def test_a_missing_bundled_browser_falls_back_to_an_installed_one(make_pool, installed):
+    pool, runtime = make_pool()
+    launch, tried = runtime.launch, []
+
+    async def missing(**kwargs):
+        tried.append(kwargs.get("channel"))
+        if kwargs.get("channel") == installed and installed:
+            return await launch(**kwargs)
+        raise RuntimeError("Executable doesn't exist at C:/private/path" if not kwargs.get("channel")
+                           else f"Chromium distribution '{kwargs['channel']}' is not found at C:/private/path")
+
+    runtime.launch = missing
+    try:
+        if installed:
+            assert (await pool.acquire("a")).context
+            assert tried == [None, "chrome", "msedge"][:tried.index(installed) + 1]
+        else:
+            with pytest.raises(SessionError, match="browser_unavailable") as error:
+                await pool.acquire("a")
+            assert "private" not in str(error.value)
+    finally:
+        await pool.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel,message", [("msedge", "Chromium distribution 'msedge' is not found"), (None, "crashed")])
+async def test_a_chosen_or_crashing_browser_is_never_replaced(make_pool, channel, message):
+    pool, runtime = make_pool()
+    pool.config_loader.settings.update(mcp={"browser_channel": channel})
+    tried = []
+
+    async def fail(**kwargs):
+        tried.append(kwargs.get("channel"))
+        raise RuntimeError(message)
+
+    runtime.launch = fail
+    try:
+        with pytest.raises(SessionError, match="browser_unavailable"):
+            await pool.acquire("a")
+        assert tried == [channel]
+    finally:
+        await pool.close_all()

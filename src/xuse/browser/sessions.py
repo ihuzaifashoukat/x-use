@@ -4,6 +4,7 @@ import errno
 import hashlib
 import ipaddress
 import inspect
+import logging
 import math
 import os
 import re
@@ -26,7 +27,9 @@ from .cookies import load_account_cookies
 from .errors import SessionError
 
 
+logger = logging.getLogger(__name__)
 _PROCESS_DRAIN_TIMEOUT_SECONDS = 10.0
+_MISSING_BROWSER = re.compile(r"Executable doesn't exist|distribution '\w+' is not found", re.I)
 
 
 class _ProcessInspector:
@@ -689,6 +692,10 @@ class PlaywrightSessionPool:
                     continue
                 return await self._start_account(account_id, generation)
 
+    def generation(self, account_id: str) -> int:
+        """Change marker that moves whenever an account's session is closed or reconfigured."""
+        return self._account_generations.get(account_id, 0)
+
     def _check_generation(self, account_id, generation):
         if self._account_generations.get(account_id, 0) != generation:
             error = SessionError("session_expired")
@@ -998,7 +1005,7 @@ class PlaywrightSessionPool:
                 if channel not in ("chrome", "msedge", "chromium"):
                     raise SessionError("startup_failed")
                 launch_options["channel"] = channel
-            browser = await runtime.chromium.launch(**launch_options)
+            browser = await self._launch(runtime, launch_options)
             self._runtime, self._browser = runtime, browser
             await self._capture_owned_processes(browser)
             self._runtime_last_used = time.monotonic()
@@ -1018,6 +1025,19 @@ class PlaywrightSessionPool:
             if runtime is not None:
                 await self._stop_runtime(runtime)
             raise SessionError("browser_unavailable") from None
+
+    async def _launch(self, runtime, options):
+        """Launch the configured browser, or an installed one when the bundled build is missing."""
+        if "channel" in options:
+            return await runtime.chromium.launch(**options)
+        for channel in (None, "chrome", "msedge"):
+            try:
+                return await runtime.chromium.launch(**options, **({"channel": channel} if channel else {}))
+            except Exception as error:
+                if not _MISSING_BROWSER.search(str(error)):
+                    raise
+            logger.warning("%s is not installed; trying the next browser.", channel or "The bundled Chromium")
+        raise SessionError("browser_unavailable")
 
     async def _cold_start(self, account_id):
         from .page import XBrowser
