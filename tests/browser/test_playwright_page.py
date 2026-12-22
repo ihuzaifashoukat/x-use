@@ -75,6 +75,9 @@ class Locator:
     async def evaluate(self, _):
         return self.snapshot
 
+    async def evaluate_all(self, _):
+        return [child.snapshot for child in self.children or []]
+
     def get_by_test_id(self, key):
         if key == "like":
             return self.page.like

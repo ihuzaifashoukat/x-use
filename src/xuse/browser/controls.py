@@ -279,17 +279,14 @@ class ControlsMixin:
             raise await self._dom_error('unsupported_dom', 'post_toggle_inverse_present', root=card, expected=before, inverse=after, include_folder=False)
         await self._verify_action_target(card, target)
         self._before_write()
-        await button.click()
         if confirm:
-            button = self._menu_confirm(confirm)
-            await self._wait_visible(button)
-            await self._control_one(button, check='post_toggle_confirm', expected=confirm, include_folder=False)
+            button = await self._open_confirm_menu(button, confirm)
             await self._verify_action_target(card, target)
             self._before_write()
-            await button.click()
+        await button.click()
 
         async def observed():
-            await self._verify_action_target(card, target)
+            await self._verify_written_target(card, target)
             return await inverse.count() == 1 and await inverse.is_visible() and not await source.count()
         await self._control_observe(observed)
         return self._result(action, tweet_id=target, observed=after)
