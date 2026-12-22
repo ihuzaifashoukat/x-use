@@ -22,7 +22,7 @@ from .controls import ControlsMixin
 
 _HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 _STATUS = re.compile(r"^/(?:[A-Za-z0-9_]{1,15}|i/web)/status/([0-9]+)(?:/(?:photo|video)/[0-9]+)?/?$")
-_COUNT = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([KMB])?", re.I)
+_COUNT = re.compile(r"(?<![0-9.,])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+(?:\.[0-9]+)?)\s*([KMB])?(?![0-9.,])", re.I)
 # X serves two web apps. The modern one has almost no data-testid hooks: a post
 # is an <article> holding [data-post-avatar], and a quoted post is a nested
 # <article> inside [data-slot="embedded-tweet-frame"].
@@ -34,7 +34,7 @@ _MODERN_OWN = ':not(article article *):not(:is(' + _EMBEDDED + ') *)'
 # Links the author wrote or attached can name any post, never this one.
 _WRITTEN = 'div[dir="auto"][lang], [id$="-text"], [id$="-attachments"], [id$="-social"], [id$="-reply"]'
 _QUOTED_DESCENDANTS = '[data-testid="quoteTweet"] *, div[role="link"] *, article[data-testid="tweet"] article[data-testid="tweet"] *'
-_PRIMARY_TIME = 'time:not(' + _QUOTED_DESCENDANTS + ')'
+_PRIMARY_TIME = 'time:not(' + _QUOTED_DESCENDANTS + '):not(:is(' + _EMBEDDED + ') *)'
 # One toggle button per action carries aria-pressed in the modern app, where
 # the legacy app swaps between two data-testid controls.
 _MODERN_CONTROLS = {
@@ -52,7 +52,8 @@ _ELIGIBLE_CARD = r"""card => {
     'article[data-testid="tweet"], [data-testid="quoteTweet"], div[role="link"], ' +
     'aside, [data-testid="sidebarColumn"], [role="dialog"], ' +
     '[data-testid="placementTracking"], [data-testid="promotedTweet"]' :
-    'article, aside, [data-testid="sidebarColumn"], [role="dialog"], [data-slot="embedded-tweet-frame"], div[role="link"]')) return false;
+    'article, aside, [data-testid="sidebarColumn"], [role="dialog"], [data-slot="embedded-tweet-frame"], div[role="link"], ' +
+    '[data-testid="placementTracking"], [data-testid="promotedTweet"], [data-testid="quoteTweet"]')) return false;
   for (let node=card; node; node=node.parentElement) {
     const style=getComputedStyle(node);
     if (style.display === 'none' || style.visibility === 'hidden' ||
@@ -60,7 +61,7 @@ _ELIGIBLE_CARD = r"""card => {
   }
   if (!legacy) return ![...card.querySelectorAll('span, div')].some(node =>
     node.closest('article') === card && !node.closest('[data-slot="embedded-tweet-frame"], div[role="link"]') &&
-    ((/-promoted$/.test(node.id) && node.textContent.trim()) || (!node.children.length &&
+    ((/-promoted$/.test(node.id) && (node.childElementCount || node.textContent.trim())) || (!node.children.length &&
     !node.closest('a, div[dir="auto"][lang], [id$="-author"]') &&
     /^(?:Ad|Promoted)$/.test(node.textContent.trim()))));
   const markers=[...card.querySelectorAll(
@@ -110,11 +111,12 @@ def _limit(value):
 
 
 def _count(value):
-    match = _COUNT.search(str(value or "").replace(",", ""))
+    text = str(value or "")
+    match = _COUNT.search(text)
     if not match:
-        return 0
+        return None if re.search("[0-9]", text) else 0
     try:
-        return round(float(match.group(1)) * {"": 1, "k": 1000, "m": 1000000, "b": 1000000000}[(match.group(2) or "").lower()])
+        return round(float(match.group(1).replace(",", "")) * {"": 1, "k": 1000, "m": 1000000, "b": 1000000000}[(match.group(2) or "").lower()])
     except (ValueError, OverflowError):
         return 0
 
@@ -199,8 +201,7 @@ def tweet_from_snapshot(data):
 # A time's parent permalink identifies the primary tweet. Selecting arbitrary
 # /status/ links can accidentally operate on an embedded quoted post.
 _LEGACY_SNAPSHOT = r"""card => {
-  const own = node => node.closest('article[data-testid="tweet"]') === card &&
-    !node.closest('[data-testid="quoteTweet"], div[role="link"]');
+  const own = node => node.closest('article') === card && !node.closest('@EMBEDDED@');
   const first = selector => [...card.querySelectorAll(selector)].find(own);
   const time = first('time');
   const primary = time && time.closest('a[href*="/status/"]');
@@ -234,7 +235,7 @@ _LEGACY_SNAPSHOT = r"""card => {
     reply_count:count('reply'),retweet_count:count('retweet') ?? count('unretweet'),
     like_count:count('like') ?? count('unlike'),view_count:analytics ? analytics.textContent : null,
     profile_image_url:avatar && avatar.src, media};
-}"""
+}""".replace("@EMBEDDED@", _EMBEDDED)
 # Every part of a modern card must agree on one post. A card whose permalink,
 # author or engagement controls conflict yields no status_url, so it is neither
 # read nor acted on.
@@ -257,7 +258,8 @@ _MODERN_SNAPSHOT = r"""card => {
   const like = actions('like');
   const group = like.length === 1 ? like[0].closest('[role="group"], [id$="-counts"]') : null;
   const coherent = !!handle && ['reply', 'retweet', 'like', 'bookmark'].every(name => actions(name).length <= 1) &&
-    !all('[id$="-counts"]').some(node => node.id !== key + '-counts');
+    !all('[id$="-time"], [id$="-author"], [id$="-text"], [id$="-attachments"], [id$="-counts"]')
+      .some(node => !node.id.startsWith(key + '-'));
   const text = part('-text') || all('div[dir="auto"][lang]')[0] || null;
   const label = group ? group.getAttribute('aria-label') || '' : '';
   const number = '([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+(?:\\.[0-9]+)?[KMB]?)';
@@ -309,7 +311,7 @@ _MODERN_PROFILE = r"""handle => {
   const owners = [...header.querySelectorAll('span[dir="ltr"]')].filter(node => !node.closest('div[dir="auto"], article') &&
     /^@[A-Za-z0-9_]{1,15}$/.test(node.textContent.trim()));
   if (owners.length !== 1 || owners[0].textContent.trim().toLowerCase() !== '@' + handle.toLowerCase()) return null;
-  const visible = node => !!node.getClientRects().length;
+  const visible = node => !!node.getClientRects().length && getComputedStyle(node).visibility === 'visible';
   const link = suffix => [...header.querySelectorAll('a[href]')]
     .find(a => a.getAttribute('href').toLowerCase() === '/' + handle.toLowerCase() + suffix && visible(a)) || null;
   const row = icon => {
@@ -380,7 +382,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
     async def ensure_ready(self):
         await self.check_blocked()
         await self._wait_visible(self.page.locator(
-            '[data-testid="SideNav_AccountSwitcher_Button"]:visible, button[aria-label="Account menu"]:visible:not(article *)'),
+            '[data-testid="SideNav_AccountSwitcher_Button"]:visible:not(article *), button[aria-label="Account menu"]:visible:not(article *)'),
             timeout_ms=20000)
         return self._result("session_ready", authenticated_navigation=True)
 
@@ -464,7 +466,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                 ("pin_required", self.page.get_by_text(re.compile(r"^(?:Enter (?:your )?(?:PIN|passcode)|Unlock your messages)$", re.I))),
             ])
         for reason, locator in checks:
-            if await self._is_visible(locator):
+            if await self._any_visible(locator):
                 raise BrowserBlocked(reason)
 
     async def _sample_cards(self):
@@ -584,7 +586,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                 # Bind the current card and primary permalink, never a recyclable
                 # positional row or an embedded quote's controls.
                 href = json.dumps(data["status_url"])
-                primary = self.page.locator('a[href=' + href + '] ' + _PRIMARY_TIME + ', '
+                primary = self.page.locator(':scope[data-testid="tweet"] a[href=' + href + '] ' + _PRIMARY_TIME + ', '
                                             ':scope:not([data-testid="tweet"]) a[href=' + href + ']' + _MODERN_OWN +
                                             ':not(:is(' + _WRITTEN + ') *)')
                 bound = card.filter(has=primary)
@@ -619,12 +621,14 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         legacy = self.page.get_by_test_id(testid)
         if await self._is_visible(legacy.or_(self.page.locator('[role="menu"]:visible'))):
             raise BrowserActionError("unsupported_dom")
-        trigger_id = await trigger.get_attribute("id")
-        await trigger.click()
         control = legacy
-        if testid in _MODERN_MENU_ITEMS and trigger_id:
+        if await trigger.get_attribute("data-testid") is None:
+            trigger_id = await trigger.get_attribute("id")
+            if not trigger_id:
+                raise BrowserActionError("unsupported_dom")
             menu = self.page.locator('[role="menu"][aria-labelledby=' + json.dumps(trigger_id) + ']:visible')
-            control = legacy.or_(menu.get_by_role("menuitem", name=_MODERN_MENU_ITEMS[testid], exact=True))
+            control = menu.get_by_role("menuitem", name=_MODERN_MENU_ITEMS[testid], exact=True)
+        await trigger.click()
         await self._wait_visible(control)
         if await control.count() != 1:
             raise BrowserActionError("unsupported_dom")

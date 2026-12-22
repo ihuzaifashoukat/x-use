@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import pytest
 
 from xuse.browser.errors import BrowserActionError, BrowserBlocked
+from xuse.browser.page import _count
 from test_messaging_dom import app, native_browser  # noqa: F401
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
@@ -307,7 +308,9 @@ async def test_a_link_inside_the_post_text_is_never_its_permalink(app, make):
     card("123").replace('href="/someuser"', 'href="/other"').replace("@someuser", "@other"),
     card("123").replace('id="_R_123_-counts"', 'id="_R_999_-counts"'),
     focal("123").replace('<span aria-hidden="true">·</span>', '<a href="/someuser/status/124">Another</a>'),
-], ids=["author", "counts", "permalinks"])
+    card("123").replace('id="_R_123_-text"', 'id="_R_999_-text"'),
+    card("123").replace('id="_R_123_-attachments"', 'id="_R_999_-attachments"'),
+], ids=["author", "counts", "permalinks", "text", "attachments"])
 async def test_a_card_with_conflicting_identity_is_never_read_or_liked(app, broken):
     modern(app, "/someuser/status/123", broken)
     with pytest.raises(BrowserActionError, match="tweet_not_found"):
@@ -333,8 +336,9 @@ async def test_controls_inside_an_embedded_post_are_never_used(app, embedded):
 
 @pytest.mark.parametrize("method,reposted,label", [("retweet", False, "Repost"), ("undo_retweet", True, "Undo repost")])
 @pytest.mark.parametrize("already_open", [True, False])
-async def test_a_menu_opened_for_another_post_is_never_confirmed(app, method, reposted, label, already_open):
-    stale = (f'<div role="menu" aria-labelledby="another-trigger"><div role="menuitem" tabindex="0" '
+@pytest.mark.parametrize("hook", ["", ' data-testid="retweetConfirm"', ' data-testid="unretweetConfirm"'])
+async def test_a_menu_opened_for_another_post_is_never_confirmed(app, method, reposted, label, already_open, hook):
+    stale = (f'<div role="menu" aria-labelledby="another-trigger"><div role="menuitem" tabindex="0"{hook} '
              f"onclick=\"document.documentElement.dataset.sendClicks='wrong'\">{label}</div></div>")
     page = focal("123", reposted=reposted)
     if already_open:
@@ -396,7 +400,9 @@ async def test_creation_time_comes_from_the_post_id(app):
 
 
 async def test_structural_ads_and_sidebar_cards_are_excluded(app):
-    ad = card("777", "brand").replace('<div data-post-avatar', '<div id="_R_777_-promoted"><svg></svg>Ad</div><div data-post-avatar')
+    tracked = '<div data-testid="placementTracking">' + card("666") + "</div>"
+    icon = card("555").replace('<div data-post-avatar', '<div id="_R_555_-promoted"><svg aria-label="Promoted"></svg></div><div data-post-avatar')
+    ad = tracked + icon + card("777", "brand").replace('<div data-post-avatar', '<div id="_R_777_-promoted"><svg></svg>Ad</div><div data-post-avatar')
     modern(app, "/home", ad + '<div data-testid="sidebarColumn">' + card("888") + "</div>" + card("123", social="Joe reposted"))
     assert [t.tweet_id for t in await app.adapter.get_home_feed(5)] == ["123"]
 
@@ -412,8 +418,9 @@ async def test_logged_out_landing_page_reports_login_required(app, login):
         await app.adapter.check_blocked()
 
 
-async def test_a_post_cannot_prove_a_ready_session(app, monkeypatch):
-    app.documents["/home"] = "<main><article><button aria-label='Account menu'>x</button></article></main>"
+@pytest.mark.parametrize("button", ["aria-label='Account menu'", "data-testid='SideNav_AccountSwitcher_Button'"])
+async def test_a_post_cannot_prove_a_ready_session(app, monkeypatch, button):
+    app.documents["/home"] = f"<main><article><button {button}>x</button></article></main>"
     await app.page.goto("https://x.com/home")
     wait = app.adapter._wait_visible
     monkeypatch.setattr(app.adapter, "_wait_visible", lambda locator, timeout_ms=0: wait(locator, timeout_ms=500))
@@ -425,6 +432,7 @@ async def test_a_post_cannot_prove_a_ready_session(app, monkeypatch):
     ('<button type="button"><span>Message</span></button>', True),
     ('<button type="button" aria-label="Message"></button>', True),
     ('<button type="button" aria-label="Message" disabled></button>', False),
+    ('<button type="button" aria-label="Message" style="visibility:hidden"></button>', False),
     ('<button type="button"><span>Mention</span></button>', False),
     ('<div aria-label="Message">Message</div>', False),
 ])
@@ -460,3 +468,43 @@ async def test_a_card_dropped_while_the_timeline_is_read_does_not_stall_it(app, 
     monkeypatch.setattr(locator_type, "count", count_then_virtualize)
     tweets = await (app.adapter.get_home_feed(5) if read == "get_home_feed" else app.adapter.get_tweet(_POST))
     assert "123" in [t.tweet_id for t in tweets]
+
+
+@pytest.mark.parametrize("moved", [
+    {"embedded": '<div data-slot="embedded-tweet-frame"><a href="/someuser/status/123"><time>Today</time></a></div>'},
+    {"text": '<a href="/someuser/status/123"><time>yesterday</time></a>'},
+], ids=["embedded", "text"])
+async def test_a_row_that_moves_into_the_targets_place_is_never_liked(app, moved):
+    app.page.set_default_timeout(1000)
+    verify = app.adapter._verify_action_target
+
+    async def verify_then_recycle(card_locator, target):
+        await verify(card_locator, target)
+        await app.page.locator("article").first.evaluate("node => node.remove()")
+
+    app.adapter._verify_action_target = verify_then_recycle
+    modern(app, "/someuser/status/123", focal("123") + card("456", **moved))
+    with pytest.raises(BrowserActionError, match="outcome_unknown"):
+        await app.adapter.like(_POST)
+    assert await pressed(app) == 0
+
+
+async def test_a_legacy_card_ignores_a_timestamp_inside_an_embedded_post(app):
+    from test_target_action_dom import card as legacy
+
+    frame = '<div data-slot="embedded-tweet-frame"><a href="/person/status/123"><time>Today</time></a></div>'
+    app.document("/person/status/123", legacy("456").replace("<a href=", frame + "<a href=", 1))
+    with pytest.raises(BrowserActionError, match="tweet_not_found"):
+        await app.adapter.get_tweet("https://x.com/person/status/123")
+
+
+async def test_a_hidden_warning_does_not_mask_a_visible_one(app):
+    app.documents["/home"] = "<main><p hidden>Rate limit exceeded</p><p>Rate limit exceeded</p></main>"
+    await app.page.goto("https://x.com/home")
+    with pytest.raises(BrowserBlocked, match="rate_limited"):
+        await app.adapter.check_blocked()
+
+
+@pytest.mark.parametrize("text,expected", [("", 0), ("12", 12), ("1,234 Followers", 1234), ("5.6M", 5600000), ("1,2K", None)])
+async def test_shared_count_parser_rejects_ambiguous_numbers(text, expected):
+    assert _count(text) == expected
