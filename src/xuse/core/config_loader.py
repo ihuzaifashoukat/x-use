@@ -4,8 +4,6 @@ import os
 from pathlib import Path
 from typing import Dict, List, Any, Union, Optional
 
-# Anchor the project root by walking up to a marker, so path resolution
-# survives package moves (src/core/... -> src/xuse/core/...) and editable installs.
 def _find_project_root() -> Path:
     configured = os.environ.get("X_USE_HOME")
     if configured:
@@ -27,8 +25,6 @@ DEFAULT_ACCOUNTS_FILE = CONFIG_DIR / 'accounts.json'
 
 logger = logging.getLogger(__name__)
 
-# Legacy `*_override` keys in accounts.json, normalized onto current
-# AccountConfig field names. Single shared copy: core, MCP, and the wizard.
 LEGACY_ACCOUNT_KEY_MAP = {
     "target_keywords_override": "target_keywords",
     "competitor_profiles_override": "competitor_profiles",
@@ -61,11 +57,6 @@ class ConfigLoader:
         self.settings_file: Path = Path(settings_file)
         self.accounts_file: Path = Path(accounts_file)
 
-        # Parse/shape errors for files that EXIST but are corrupt. None means
-        # the file loaded cleanly or is simply absent — "corrupt" is surfaced
-        # distinctly from "missing/empty" so tools and operators can tell
-        # "no config" apart from "broken config" (boot semantics unchanged:
-        # corrupt files still yield empty defaults, no exception).
         self.settings_error: Optional[str] = None
         self.accounts_error: Optional[str] = None
 
@@ -152,7 +143,7 @@ class ConfigLoader:
             for key in keys:
                 if isinstance(current_level, dict):
                     current_level = current_level[key]
-                else: # Path leads to a non-dict item before all keys are consumed
+                else:
                     logger.warning(f"Invalid path '{path_str}' at key '{key}'. Expected a dictionary, found {type(current_level)}.")
                     return default
             return current_level
@@ -175,13 +166,10 @@ class ConfigLoader:
         """Retrieves a specific setting from the 'logging' block."""
         return self.get_setting(f'logging.{setting_name}', default)
 
-# Example usage (optional, for testing)
 if __name__ == '__main__':
-    # Basic logging setup for testing ConfigLoader directly
     logging.basicConfig(level=logging.DEBUG, 
                         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
-    # Create dummy config files for testing if they don't exist
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     
     if not DEFAULT_SETTINGS_FILE.exists():
@@ -226,10 +214,10 @@ if __name__ == '__main__':
     logger.info(f"All Accounts: {loader.get_accounts_config()}")
     
     logger.info(f"OpenAI API Key: {loader.get_api_key('openai_api_key')}")
-    logger.info(f"NonExistent API Key: {loader.get_api_key('non_existent_key')}") # Test default
+    logger.info(f"NonExistent API Key: {loader.get_api_key('non_existent_key')}")
     
     logger.info(f"Media Directory: {loader.get_twitter_automation_setting('media_directory')}")
-    logger.info(f"Like Probability: {loader.get_twitter_automation_setting('engagement_options.like_probability')}") # Test nested with old method
+    logger.info(f"Like Probability: {loader.get_twitter_automation_setting('engagement_options.like_probability')}")
     
     logger.info(f"Logging Level (old method): {loader.get_logging_setting('level')}")
     
@@ -239,9 +227,4 @@ if __name__ == '__main__':
     logger.info(f"Like Probability (new method): {loader.get_setting('twitter_automation.engagement_options.like_probability')}")
     logger.info(f"Non-existent deep path: {loader.get_setting('a.b.c.d', 'default_value')}")
     logger.info(f"Path to non-dict: {loader.get_setting('logging.level.sublevel', 'default_value_for_non_dict')}")
-    logger.info(f"Path to list item (not supported by this simple getter): {loader.get_setting('accounts.0.username')}") # This won't work as expected
-
-    # Clean up dummy files (optional)
-    # DEFAULT_SETTINGS_FILE.unlink(missing_ok=True)
-    # DEFAULT_ACCOUNTS_FILE.unlink(missing_ok=True)
-    # logger.info("Cleaned up dummy config files.")
+    logger.info(f"Path to list item (not supported by this simple getter): {loader.get_setting('accounts.0.username')}")

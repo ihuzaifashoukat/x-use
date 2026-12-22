@@ -52,8 +52,6 @@ def validate_proxy_url(url: str, *, allow_environment: bool = True) -> str:
     if "${" in probe:
         if not allow_environment:
             raise ValueError("Proxy environment variables must be resolved before use.")
-        # Validate a placeholder's position too: a hostname or port may be
-        # supplied later, but a literal path/query or malformed URL may not.
         probe = re.sub(r"\[\$\{[A-Za-z_][A-Za-z0-9_]*\}\]", "[::1]", probe)
         probe = _ENVIRONMENT.sub("1", probe)
         if "${" in probe:
@@ -226,9 +224,6 @@ class ProxyManager:
                 self._save_state(state)
                 return resolved
             else:
-                # Deterministic pick per account for stability; fallback to first.
-                # hashlib (not builtin hash) so pinning survives process restarts —
-                # builtin str hashing is salted per process (PYTHONHASHSEED).
                 if account_id:
                     digest = hashlib.sha256(account_id.encode("utf-8")).hexdigest()
                     idx = int(digest, 16) % len(pool)
@@ -236,5 +231,4 @@ class ProxyManager:
                 else:
                     choice = pool[0]
             return validate_proxy_url(self._interpolate_env(choice), allow_environment=False)
-        # Direct URL with optional env vars
         return validate_proxy_url(proxy_str, allow_environment=False)

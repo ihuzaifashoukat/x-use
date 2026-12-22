@@ -13,9 +13,6 @@ from xuse.models import ScrapedTweet
 
 logger = logging.getLogger(__name__)
 
-# Error detection is scoped to toast elements: an unscoped
-# //*[contains(., 'went wrong')] matches the page root whenever the text
-# appears anywhere, and a page-level substring is not a reply failure.
 REPLY_ERROR_TOAST_XPATH = (
     "//div[@data-testid='toast'][contains(., 'Try again') or contains(., 'rate limit') "
     "or contains(., 'over the limit') or contains(., 'went wrong')]"
@@ -40,8 +37,6 @@ def _new_sent_toast(driver, before_toasts):
             if _toast_key(element) in before_toasts or not element.is_displayed():
                 continue
             text = ' '.join((element.text or '').casefold().split())
-            # X can append a View action on another line. Arbitrary toasts
-            # (upload errors, drafts, copied links) never prove publication.
             if any(text in {sent, sent + '.', sent + ' view', sent + '. view'} for sent in _SENT_TOAST_TEXTS):
                 return element
         except StaleElementReferenceException:
@@ -74,7 +69,6 @@ def _confirm_reply_submission(driver, dialog, textarea, timeout: float = 10.0, *
 
 def reply_to_tweet(browser_manager: BrowserManager, original_tweet: ScrapedTweet, reply_text: str) -> bool:
     driver = browser_manager.get_driver()
-    # Small human-like jitter to reduce rate/automation detection
     time.sleep(random.uniform(0.8, 2.2))
     if not original_tweet.tweet_url:
         logger.error(f"Cannot reply to tweet {original_tweet.tweet_id}: Missing tweet URL.")
@@ -93,8 +87,6 @@ def reply_to_tweet(browser_manager: BrowserManager, original_tweet: ScrapedTweet
             return False
         time.sleep(3)
 
-        # Match the article by exact status id: contains(@href, ...) would
-        # prefix-match a different tweet whose id starts with this one.
         main_tweet_element = WebDriverWait(driver, 15).until(
             lambda d: find_article_with_status_id(d, str(original_tweet.tweet_id))
         )
@@ -106,7 +98,6 @@ def reply_to_tweet(browser_manager: BrowserManager, original_tweet: ScrapedTweet
         logger.info(f"Clicked reply icon for tweet {original_tweet.tweet_id}.")
         time.sleep(2)
 
-        # Target the active reply modal/dialog (robust: allow inline composer fallback)
         dialog = None
         try:
             dialog = WebDriverWait(driver, 12).until(
@@ -115,14 +106,11 @@ def reply_to_tweet(browser_manager: BrowserManager, original_tweet: ScrapedTweet
         except TimeoutException:
             dialog = None
 
-        # Locate and type into the reply textarea; try within dialog first, then global fallback
         reply_text_area = None
         candidates = []
         if dialog is not None:
             candidates.append((dialog, ".//div[@data-testid='tweetTextarea_0' and @role='textbox']"))
-        # Global fallback in case modal wasn't detected or different structure
         candidates.append((driver, "//div[@data-testid='tweetTextarea_0' and @role='textbox']"))
-        # Some variants omit role attr; include relaxed fallback
         candidates.append((driver, "//div[@data-testid='tweetTextarea_0']"))
 
         last_error = None
@@ -143,12 +131,10 @@ def reply_to_tweet(browser_manager: BrowserManager, original_tweet: ScrapedTweet
             reply_text_area.send_keys(Keys.BACKSPACE)
         except Exception:
             pass
-        # Enforce platform cap for replies
         safe_reply = (reply_text or "")[:270]
         reply_text_area.send_keys(safe_reply)
         logger.info("Typed reply text into textarea.")
 
-        # Wait for overlay/mask to disappear
         try:
             WebDriverWait(driver, 5).until(
                 EC.invisibility_of_element_located((By.CSS_SELECTOR, "[data-testid='twc-cc-mask']"))
@@ -156,7 +142,6 @@ def reply_to_tweet(browser_manager: BrowserManager, original_tweet: ScrapedTweet
         except Exception:
             pass
 
-        # Wait for the Reply button to become enabled within the dialog (or global if dialog missing)
         def find_enabled_reply_button():
             try:
                 scope = dialog if dialog is not None else driver
@@ -173,7 +158,6 @@ def reply_to_tweet(browser_manager: BrowserManager, original_tweet: ScrapedTweet
             reply_post_button = find_enabled_reply_button()
             if reply_post_button:
                 break
-            # Nudge the editor to trigger enablement
             try:
                 reply_text_area.send_keys(" ")
                 reply_text_area.send_keys(Keys.BACKSPACE)
@@ -182,7 +166,6 @@ def reply_to_tweet(browser_manager: BrowserManager, original_tweet: ScrapedTweet
             time.sleep(0.5)
 
         if not reply_post_button:
-            # As a fallback, attempt Ctrl+Enter to submit
             logger.warning("Reply button still disabled; attempting Ctrl+Enter fallback.")
             before_toasts = _snapshot_toasts(driver)
             try:
@@ -199,8 +182,6 @@ def reply_to_tweet(browser_manager: BrowserManager, original_tweet: ScrapedTweet
                 )
                 return False
 
-            # Never claim success without a confirmation signal, whether or
-            # not a modal dialog was detected (inline composer path).
             if not _confirm_reply_submission(driver, dialog, reply_text_area, before_toasts=before_toasts):
                 logger.error(
                     f"Ctrl+Enter fallback produced no submission confirmation for tweet "
@@ -209,7 +190,6 @@ def reply_to_tweet(browser_manager: BrowserManager, original_tweet: ScrapedTweet
                 return False
             return True
 
-        # Click the enabled Reply button with fallbacks
         before_toasts = _snapshot_toasts(driver)
         try:
             try:
@@ -231,8 +211,6 @@ def reply_to_tweet(browser_manager: BrowserManager, original_tweet: ScrapedTweet
 
         logger.info("Clicked 'Reply' button in composer.")
 
-        # A platform error toast (rate limit, spam filter, generic failure)
-        # means the reply was rejected — report failure, never success.
         error_toast = _find_error_toast(driver)
         if error_toast is not None:
             logger.error(
@@ -241,8 +219,6 @@ def reply_to_tweet(browser_manager: BrowserManager, original_tweet: ScrapedTweet
             )
             return False
 
-        # Require a confirmation signal: dialog detach, toast, or composer
-        # re-render. No signal means we cannot claim the reply was posted.
         if not _confirm_reply_submission(driver, dialog, reply_text_area, before_toasts=before_toasts):
             logger.error(
                 f"No submission confirmation for reply to tweet {original_tweet.tweet_id}; "

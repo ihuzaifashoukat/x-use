@@ -37,8 +37,6 @@ def _credentials(path, attachment):
 
 
 def _failure(exc):
-    # Exception text/call logs can contain private data; only known fixed
-    # browser reasons and exception class names are permitted in the report.
     return {"success": False, "reason": exc.reason if isinstance(exc, SessionError) else "probe_failed",
             "error_type": type(exc).__name__}
 
@@ -105,8 +103,6 @@ async def _metadata(page):
         unread_indicator_count:unread,
         unread_state_supported:unread > 0 || readStateAttributes > 0, unread_state_scope:'recognized_visible_indicators_only'};
     }""")
-    # Native CSS locators also inspect open shadow roots. Export semantic
-    # booleans/type/size only, never input values or arbitrary attribute text.
     metadata["native_input_shapes"] = await page.locator("input").evaluate_all(r"""inputs=>inputs.filter(input=>input.getClientRects().length).map(input=>({
       type:['text','password','tel','number','email','search','checkbox','radio'].includes(input.type)?input.type:'other',
       maxlength:input.maxLength, numeric_inputmode:['numeric','decimal'].includes(input.inputMode),
@@ -176,8 +172,6 @@ async def _read_inbox(adapter, page, report):
                                 "known_read_count": sum(row.get("unread") is False for row in conversations),
                                 "unknown_read_state_count": sum(row.get("unread") is None for row in conversations)}
         report["inbox_ui_metadata"] = await _metadata(page)
-        # Query text and summaries stay in memory; only a matched count leaves
-        # the process. Search checks the same visible summaries, not history.
         search_query = None
         if conversations:
             words = conversations[0].get("visible_text", "").split()
@@ -191,8 +185,6 @@ async def _read_inbox(adapter, page, report):
         if not conversations:
             report["conversation_read"] = {"success": False, "reason": "no_visible_conversation"}
             return
-        # Open one exact allowlisted visible thread. No recipient or body is
-        # printed; message text is used only by the adapter in this process.
         url, _ = conversation_url(conversations[0]["url"])
         first = await adapter.get_conversation(url, 50)
         messages = first.get("messages", [])
@@ -386,8 +378,6 @@ async def main():
                 except Exception as exc:
                     entry.update(_failure(exc))
                 report["pages"].append(entry)
-                # A failed home request must not suppress an independent inbox
-                # read attempt; X can serve those routes differently.
                 if (route == "/i/chat" or args.pin_recovery) and not args.inspect_only:
                     if args.unlock and pin is not None:
                         try:

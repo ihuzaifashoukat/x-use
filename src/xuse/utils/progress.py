@@ -1,5 +1,5 @@
 import sys
-import time # For __main__ example
+import time
 from typing import Optional
 
 class Progress:
@@ -27,19 +27,18 @@ class Progress:
 
     def _display(self, status_message: str = ""):
         """Helper method to format and print the progress bar."""
-        if self.total == 0: # Avoid division by zero if total is 0
+        if self.total == 0:
             progress_ratio = 1.0
         else:
             progress_ratio = self.current / self.total
         
-        progress_ratio = min(max(progress_ratio, 0.0), 1.0) # Clamp between 0 and 1
+        progress_ratio = min(max(progress_ratio, 0.0), 1.0)
 
         filled_length = int(self.bar_length * progress_ratio)
         bar = "=" * filled_length + "-" * (self.bar_length - filled_length)
 
         percentage = progress_ratio * 100
 
-        # Ensure current does not exceed total in display
         display_current = min(self.current, self.total)
 
         output_str = f"\r{self.description}: [{bar}] {percentage:.2f}% ({display_current}/{self.total} {self.unit})"
@@ -47,9 +46,8 @@ class Progress:
         if status_message:
             output_str += f" - {status_message}"
         
-        # Pad with spaces to clear previous longer messages on the same line
-        terminal_width = 80 # A common default, or could try to get dynamically
-        output_str = output_str.ljust(terminal_width -1) # -1 for cursor stability on some terminals
+        terminal_width = 80
+        output_str = output_str.ljust(terminal_width -1)
 
         sys.stdout.write(output_str)
         sys.stdout.flush()
@@ -63,13 +61,11 @@ class Progress:
             status_message (str, optional): An additional message to display. Defaults to "".
         """
         if self._completed:
-            # Optionally log a warning or ignore if trying to update a completed bar
             return
 
         self.current += increment
         if self.current >= self.total:
-            self.current = self.total # Ensure it doesn't exceed total
-            # self._completed = True # Mark as completed internally, but finish() handles final display
+            self.current = self.total
         
         self._display(status_message)
 
@@ -103,27 +99,27 @@ class Progress:
             clear_bar (bool, optional): If True, clears the progress bar line. Defaults to False.
         """
         if not self._completed:
-            self.current = self.total # Ensure 100%
-            self._display(status_message=final_message if not clear_bar and final_message else "") # Show final message on bar line
+            self.current = self.total
+            self._display(status_message=final_message if not clear_bar and final_message else "")
             self._completed = True
 
         if clear_bar:
-            sys.stdout.write("\r" + " " * (self.bar_length + 60) + "\r") # Clear the line
+            sys.stdout.write("\r" + " " * (self.bar_length + 60) + "\r")
             if final_message:
                  sys.stdout.write(f"{self.description}: {final_message}\n")
         else:
-            sys.stdout.write("\n") # Move to the next line
+            sys.stdout.write("\n")
         sys.stdout.flush()
 
     def __enter__(self):
         """Allows using the progress bar with a 'with' statement."""
-        self._display() # Initial display
+        self._display()
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         """Ensures finish is called when exiting a 'with' block."""
         if not self._completed:
-            if exc_type: # An exception occurred
+            if exc_type:
                 self.finish(final_message=f"Failed with {exc_type.__name__}.", clear_bar=False)
             else:
                 self.finish()
@@ -143,11 +139,10 @@ if __name__ == '__main__':
         for i in range(50):
             time.sleep(0.03)
             pb.update(status_message=f"Task #{i+1}")
-    # pb.finish() is called automatically by __exit__
 
     print(f"\n--- Testing Progress Bar with set_progress (Total: 200) ---")
     set_progress_bar = Progress(200, description="Uploading", unit="MB")
-    set_progress_bar.set_progress(0) # Initial display
+    set_progress_bar.set_progress(0)
     time.sleep(0.5)
     set_progress_bar.set_progress(50, status_message="25% done")
     time.sleep(0.5)
@@ -160,7 +155,7 @@ if __name__ == '__main__':
 
     print(f"\n--- Testing Progress Bar with zero total items ---")
     zero_total_bar = Progress(0, description="Zero Test", unit="ops")
-    zero_total_bar.update(status_message="Should be 100%") # Update does nothing if total is 0 and current starts at 0
+    zero_total_bar.update(status_message="Should be 100%")
     zero_total_bar.finish()
     
     print(f"\n--- Testing Progress Bar with 'with' statement and early exit (exception) ---")

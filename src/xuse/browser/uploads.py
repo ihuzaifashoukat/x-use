@@ -45,7 +45,6 @@ async def reviewed_uploads(paths, manifest=None):
         yield paths
         return
     with tempfile.TemporaryDirectory(prefix="xuse-reviewed-upload-") as directory:
-        # Cleanup operates only on this helper's newly created temporary root.
         directory = Path(directory).resolve()
         if not directory.is_relative_to(Path(tempfile.gettempdir()).resolve()):
             raise BrowserActionError("media_invalid")
@@ -53,8 +52,6 @@ async def reviewed_uploads(paths, manifest=None):
         try:
             snapshots = await asyncio.shield(task)
         except asyncio.CancelledError:
-            # A worker thread cannot be cancelled. Let it close files before
-            # the temporary directory is cleaned up; never start an upload.
             try:
                 await task
             except Exception:

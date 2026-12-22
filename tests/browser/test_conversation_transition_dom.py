@@ -4,7 +4,7 @@ import json
 import pytest
 
 from xuse.browser.errors import BrowserActionError
-from test_messaging_dom import app, native_browser  # noqa: F401 - intercepted browser fixtures
+from test_messaging_dom import app, native_browser  # noqa: F401
 
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
@@ -89,7 +89,6 @@ async def test_native_url_first_selection_waits_for_header_and_messages(app, hea
     assert result["participants"] == ["selected"]
     assert await app.page.locator("html").get_attribute("data-header-hydrated") == "true"
     assert await app.page.locator("html").get_attribute("data-messages-hydrated") == "true"
-    # A second read reuses the completed selected panel and the unlocked SPA.
     assert (await app.adapter.get_conversation(SELECTED_URL))["messages"] == result["messages"]
     await assert_spa_only(app)
 
@@ -102,7 +101,6 @@ async def test_native_unhydrated_or_mixed_conversation_fails_closed(app, header_
     with pytest.raises(BrowserActionError) as failure:
         await app.adapter.get_conversation(SELECTED_URL)
     assert failure.value.reason == "conversation_mismatch"
-    # Retrying the now-selected URL must not bypass the unresolved transition.
     with pytest.raises(BrowserActionError):
         await app.adapter.get_conversation(SELECTED_URL)
     await assert_spa_only(app)

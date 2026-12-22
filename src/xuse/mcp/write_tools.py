@@ -145,7 +145,7 @@ def register_write_tools(server, ctx: Ctx) -> None:
         if not tweet_id:
             raise ToolError(f"Could not parse a tweet id from URL: {tweet_url}")
         original = await scrape_single_tweet(ctx, account_id, tweet_url, tweet_id)
-        handle = (original.user_handle or "").lstrip("@")  # scraper handles arrive @-prefixed
+        handle = (original.user_handle or "").lstrip("@")
         envelope = ok_(
             account=account_id,
             tweet_id=tweet_id,
@@ -200,7 +200,7 @@ def register_write_tools(server, ctx: Ctx) -> None:
                     ac[flag] = False
                 for name in requested:
                     ac[_PIPELINE_FLAGS[name]] = True
-                target["action_config"] = ac  # in-memory only — never written to disk
+                target["action_config"] = ac
         orchestrator = TwitterOrchestrator()
         run_id = uuid4().hex[:12]
         account_ids = [t.get("account_id", "?") for t in targets]

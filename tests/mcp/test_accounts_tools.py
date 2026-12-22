@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     accounts,
     assert_error_envelope,
     browser_factory,
@@ -120,13 +120,13 @@ async def test_add_account_rejects_invalid_cookie_file(mcp_server, tmp_path,
 @pytest.mark.asyncio
 async def test_update_account_partial_and_closes_session(mcp_server, config_loader,
                                                          session_pool, browser_factory):
-    await session_pool.acquire("acc1")  # open a warm session
+    await session_pool.acquire("acc1")
     result = await call_tool(mcp_server, "update_account",
                              {"account": "acc1", "target_keywords": ["robotics"]})
     assert result["ok"] is True
     entry = [a for a in read_disk(config_loader) if a["account_id"] == "acc1"][0]
     assert entry["target_keywords"] == ["robotics"]
-    assert browser_factory.created[0].closed is True  # warm session closed
+    assert browser_factory.created[0].closed is True
     assert session_pool.entry_for("acc1") is None
 
 

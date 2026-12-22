@@ -31,9 +31,6 @@ def registry_entrypoint():
 @pytest.mark.asyncio
 async def test_registry_alias_starts_stdio_before_application_diagnostics(tmp_path):
     name, entry = registry_entrypoint()
-    # A dependency diagnostic emitted while importing server services must not
-    # contaminate the JSON-RPC stream. This also prevents wiring the alias to the
-    # interactive Typer app, which only displays help without an `mcp` subcommand.
     code = """
 import builtins
 from importlib.metadata import EntryPoint

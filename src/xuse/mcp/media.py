@@ -29,9 +29,6 @@ FETCH_TIMEOUT_SECONDS = 5
 MAX_DIMENSION = 1024
 MAX_BYTES = 200_000
 MAX_DOWNLOAD_BYTES = 8_000_000
-# Decoded-pixel gate (decompression-bomb class): a small-on-the-wire image can
-# still cost hundreds of MB of process memory to decode, so dimensions are
-# checked from the header before any bitmap is materialized.
 MAX_IMAGE_PIXELS = 40_000_000
 _MEDIA_ROUTE = ContextVar("xuse_media_route", default=None)
 
@@ -99,12 +96,9 @@ def _download(url: str) -> Optional[bytes]:
     route = _MEDIA_ROUTE.get()
     if route is False:
         return None
-    # Explicit empty proxy entries prevent unrelated environment proxy settings
-    # from changing the browser account's chosen direct route.
     options = {"proxies": {"http": route or "", "https": route or ""},
                "auth": _PublicMediaAuth()}
     started = time.monotonic()
-    # Never follow a CDN redirect into a local service or a different host.
     resp = requests.get(url, timeout=FETCH_TIMEOUT_SECONDS, stream=True, allow_redirects=False, **options)
     try:
         resp.raise_for_status()
@@ -116,7 +110,7 @@ def _download(url: str) -> Optional[bytes]:
                 if int(declared) > MAX_DOWNLOAD_BYTES:
                     return None
             except (TypeError, ValueError):
-                pass  # unparseable header — fall through to the streaming cap
+                pass
         chunks: List[bytes] = []
         downloaded = 0
         for chunk in resp.iter_content(chunk_size=65536):
@@ -138,7 +132,6 @@ def fetch_image(url: str) -> Optional[ImageContent]:
     try:
         raw = _download(url)
     except Exception:
-        # Proxy transport exceptions can contain its credentials. Never log them.
         logger.info("Public image fetch failed; retaining media metadata.")
         return None
     if raw is None:
@@ -146,11 +139,11 @@ def fetch_image(url: str) -> Optional[ImageContent]:
         return None
     try:
         from PIL import Image
-    except Exception:  # pragma: no cover - Pillow is a hard dependency in practice
+    except Exception:  # pragma: no cover
         logger.info("Pillow unavailable; skipping image: %s", url)
         return None
     try:
-        img = Image.open(io.BytesIO(raw))  # lazy — reads headers only
+        img = Image.open(io.BytesIO(raw))
         if img.size[0] * img.size[1] > MAX_IMAGE_PIXELS:
             logger.info("Image exceeds the pixel cap (%dx%d): %s", img.size[0], img.size[1], url)
             return None
@@ -244,7 +237,6 @@ async def thread_images(tweets, limit: int = MAX_IMAGES_PER_SEARCH):
         reference = dict(candidate)
         reference["attached"] = isinstance(block, ImageContent)
         if reference["attached"]:
-            # content[0] is the JSON envelope; subsequent blocks are images.
             reference["content_index"] = len(images) + 1
             images.append(block)
         references.append(reference)

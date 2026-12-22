@@ -267,7 +267,6 @@ class OutreachStore:
                 sql += " AND status=?"
                 args.append(status)
             if tag is not None:
-                # json_each uses exact tag equality; no substring or SQL wildcard matching.
                 sql += " AND EXISTS (SELECT 1 FROM json_each(leads.tags) WHERE value=?)"
                 args.append(_text(tag, "tag", 100, required=True))
             sql += " ORDER BY created_at, lead_id LIMIT ? OFFSET ?"
@@ -354,7 +353,6 @@ class OutreachStore:
                 args.append(status)
             rows = conn.execute(sql + " ORDER BY created_at,campaign_id LIMIT ? OFFSET ?",
                                 (*args, limit, offset)).fetchall()
-            # Listings omit members; get_campaign pages through membership.
             return [Campaign(**dict(row)) for row in rows]
 
     def add_campaign_leads(self, account: str, campaign_id: str,
@@ -368,7 +366,6 @@ class OutreachStore:
             campaign = self._campaign_row(conn, account, campaign_id)
             if campaign["status"] == "completed":
                 raise OutreachError("A completed campaign cannot accept leads.")
-            # Validate the entire batch before any mutation, then insert idempotently.
             for lead_id in set(lead_ids):
                 self._lead_row(conn, account, lead_id)
             added = False
@@ -513,7 +510,6 @@ class OutreachStore:
                     candidates.append((lead, self._render(template, lead)))
                     if len(candidates) == max_messages:
                         break
-                # Rendering the selected batch before creation avoids partial drafts on bad input.
                 for lead, message in candidates:
                     draft = draft_store.create(
                         account=account, action="send_message",
@@ -530,7 +526,6 @@ class OutreachStore:
                                  "WHERE account=? AND campaign_id=?", (_now(), account, campaign_id))
             return drafts
         except BaseException:
-            # Rollback cannot undo the separate draft store. Fail closed for any created orphans.
             for draft in drafts:
                 draft_store.set_status(draft.draft_id, "rejected")
             raise
@@ -611,8 +606,6 @@ class OutreachStore:
         with self._connection() as conn:
             campaign = self._campaign_row(conn, account, campaign_id)
             counts = {key: 0 for key in ("unprepared", "pending", "delivered", "failed", "rejected")}
-            # Aggregate in SQLite with indexed existence checks. Response size
-            # and Python memory stay constant as campaign membership grows.
             rows = conn.execute("""SELECT m.status, count(*) AS total,
                 sum(CASE WHEN l.opt_out OR s.handle IS NOT NULL THEN 1 ELSE 0 END) AS suppressed,
                 sum(CASE WHEN NOT l.opt_out AND s.handle IS NULL

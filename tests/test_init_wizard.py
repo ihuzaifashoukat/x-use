@@ -27,8 +27,6 @@ def isolated_config(tmp_path, monkeypatch):
     return config_dir
 
 
-# --- 11a: account id charset -------------------------------------------------
-
 
 def test_import_cookies_rejects_unsafe_account_id():
     for bad in ("../evil", "..\\evil", "a/b", "a b", "", "dot.name"):
@@ -38,7 +36,7 @@ def test_import_cookies_rejects_unsafe_account_id():
 
 def test_accounts_step_reprompts_until_id_is_safe(isolated_config, monkeypatch):
     monkeypatch.setattr(wizard, "_choose_preset", lambda kind, blurbs: None)
-    answers = iter(["../evil", "also/bad", "good-1", ""])  # id, id, id, cookie path
+    answers = iter(["../evil", "also/bad", "good-1", ""])
     monkeypatch.setattr(typer, "prompt", lambda *a, **k: next(answers))
     monkeypatch.setattr(typer, "confirm", lambda *a, **k: True)
 
@@ -62,20 +60,18 @@ def test_accounts_step_accepts_safe_id_first_try(isolated_config, monkeypatch):
     assert data[0]["account_id"] == "acc_1"
 
 
-# --- 11b: cookie export already at the destination ----------------------------
-
 
 def test_import_cookies_uses_export_in_place_when_already_at_dest(isolated_config, monkeypatch):
     dest = isolated_config / "acc_cookies.json"
     dest.write_text(json.dumps(VALID_COOKIES), encoding="utf-8")
     monkeypatch.setattr(typer, "prompt", lambda *a, **k: str(dest))
 
-    def no_confirm(*a, **k):  # pragma: no cover - must not be reached
+    def no_confirm(*a, **k):  # pragma: no cover
         raise AssertionError("no overwrite confirmation expected for in-place import")
 
     monkeypatch.setattr(typer, "confirm", no_confirm)
 
-    rel = wizard._import_cookies("acc")  # must not raise SameFileError
+    rel = wizard._import_cookies("acc")
     assert rel == "config/acc_cookies.json"
     assert json.loads(dest.read_text(encoding="utf-8")) == VALID_COOKIES
 
@@ -100,10 +96,8 @@ def test_import_declined_overwrite_keeps_existing_dest(isolated_config, tmp_path
 
     rel = wizard._import_cookies("acc")
     assert rel == "config/acc_cookies.json"
-    assert dest.read_text(encoding="utf-8") == "[]"  # untouched
+    assert dest.read_text(encoding="utf-8") == "[]"
 
-
-# --- 11c: _write_env preserves the existing file ------------------------------
 
 
 def test_write_env_preserves_comments_blanks_and_other_keys(tmp_path):
@@ -118,8 +112,8 @@ def test_write_env_preserves_comments_blanks_and_other_keys(tmp_path):
     assert lines[2] == ""
     assert "OPENAI_BASE_URL=https://new.example" in lines
     assert "OPENAI_BASE_URL=https://old.example" not in lines
-    assert lines.count("OPENAI_BASE_URL=https://new.example") == 1  # updated in place
-    assert lines[-1] == "OPENAI_API_KEY=sk-new"  # missing key appended
+    assert lines.count("OPENAI_BASE_URL=https://new.example") == 1
+    assert lines[-1] == "OPENAI_API_KEY=sk-new"
 
 
 def test_write_env_creates_header_for_new_file(tmp_path):
@@ -130,12 +124,10 @@ def test_write_env_creates_header_for_new_file(tmp_path):
     assert "OPENAI_API_KEY=sk-x" in lines
 
 
-# --- 11d: skip never writes an empty accounts.json ----------------------------
-
 
 def test_accounts_step_skip_writes_no_accounts_json(isolated_config, monkeypatch):
     monkeypatch.setattr(wizard, "_choose_preset", lambda kind, blurbs: None)
-    monkeypatch.setattr(typer, "confirm", lambda *a, **k: False)  # decline configuring
+    monkeypatch.setattr(typer, "confirm", lambda *a, **k: False)
 
     wizard._accounts_step()
 
@@ -147,7 +139,7 @@ def test_accounts_step_keeps_existing_file_on_skip(isolated_config, monkeypatch)
     (isolated_config / "accounts.json").write_text(json.dumps(existing), encoding="utf-8")
     monkeypatch.setattr(wizard, "_choose_preset", lambda kind, blurbs: None)
 
-    wizard._accounts_step()  # no prompts/confirms at all
+    wizard._accounts_step()
 
     assert json.loads((isolated_config / "accounts.json").read_text(encoding="utf-8")) == existing
 
@@ -241,8 +233,6 @@ def test_installed_fallback_creates_private_inactive_config_and_preserves_rerun(
     assert [path.read_bytes() for path in (settings_path, accounts_path)] == original
 
 
-# --- issue #38: strict validation with skipped-cookie reporting ----------------
-
 
 def _export(tmp_path, cookies):
     src = tmp_path / "export.json"
@@ -257,7 +247,7 @@ def test_import_warns_about_skipped_optional_cookies_without_prompting(
     src = _export(tmp_path, VALID_COOKIES + [bad])
     monkeypatch.setattr(typer, "prompt", lambda *a, **k: str(src))
 
-    def no_confirm(*a, **k):  # pragma: no cover - must not be reached
+    def no_confirm(*a, **k):  # pragma: no cover
         raise AssertionError("skipped optional cookies must not prompt")
 
     monkeypatch.setattr(typer, "confirm", no_confirm)
@@ -293,7 +283,7 @@ def test_import_non_json_file_is_not_imported_and_never_prompts(
     src.write_text("SECRET-VALUE is not json", encoding="utf-8")
     monkeypatch.setattr(typer, "prompt", lambda *a, **k: str(src))
 
-    def no_confirm(*a, **k):  # pragma: no cover - must not be reached
+    def no_confirm(*a, **k):  # pragma: no cover
         raise AssertionError("a non-JSON file must not prompt")
 
     monkeypatch.setattr(typer, "confirm", no_confirm)

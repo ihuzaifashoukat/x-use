@@ -42,7 +42,6 @@ class TestProseEmbeddedJson:
         assert data == {"outer": {"inner": [1, 2], "s": "x"}, "n": 1}
 
     def test_object_inside_top_level_array_yields_inner_object(self):
-        # The extractor scans for '{' only; an array-wrapped object yields the object.
         data, err = extract_json_from_response_text('[{"a": 1}]')
         assert err is None
         assert data == {"a": 1}

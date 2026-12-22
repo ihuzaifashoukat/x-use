@@ -82,14 +82,8 @@ def _inspect_one(raw: Dict[str, Any], now: float) -> Optional[Dict[str, Any]]:
     for flag in ("secure", "httpOnly", "session", "hostOnly"):
         if flag in raw and not isinstance(raw[flag], bool):
             raise _Rule("invalid_flags")
-    # A leading dot tells Chromium to include subdomains. Exporters can
-    # spell a host-only domain with a dot, so explicit metadata takes
-    # precedence. Without metadata preserve the browser's exported scope.
     if "hostOnly" in raw:
         domain = "x.com" if raw["hostOnly"] else ".x.com"
-    # This importer has no partition-aware account model. Silently
-    # discarding a partition key would turn a scoped cookie into a broader
-    # unpartitioned cookie. Explicit unpartitioned metadata is harmless.
     if (raw.get("partitionKey") is not None
             or raw.get("firstPartyDomain") not in (None, "")
             or ("partitioned" in raw and raw["partitioned"] is not False)):
@@ -122,7 +116,6 @@ def _inspect_one(raw: Dict[str, Any], now: float) -> Optional[Dict[str, Any]]:
             return None
         if not raw.get("session", False):
             cookie["expires"] = float(expiration)
-    # Credential-only rules: an optional cookie may be insecure or empty.
     if name in _CREDENTIALS:
         if not cookie["secure"]:
             raise _Rule("insecure")
@@ -170,15 +163,10 @@ def inspect_cookies(payload: Any, *, now: Optional[float] = None) -> CookieRepor
             continue
         if cookie is not None:
             kept.append(cookie)
-    # Host-only and domain variants can collide in the browser cookie store.
-    # Neither copy has clear precedence, so an optional duplicate is dropped
-    # entirely and a duplicated credential is refused.
     groups: Dict[Tuple[str, str, str], int] = {}
     for cookie in kept:
         key = (cookie["name"], cookie["domain"].lstrip("."), cookie["path"])
         groups[key] = groups.get(key, 0) + 1
-    # Credentials are always path "/", so a repeated name is a repeated key
-    # unless the domains differ only by host-only scope; refuse both.
     for name in _CREDENTIALS:
         if sum(c["name"] == name for c in kept) > 1:
             raise _credential_error(name, "duplicate")

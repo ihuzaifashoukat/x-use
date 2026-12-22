@@ -29,9 +29,9 @@ class Draft(BaseModel):
 
     draft_id: str
     account: str
-    action: str  # e.g. "post_tweet", "reply_to_tweet", "engage_like"
-    payload: Dict[str, Any]  # everything needed to execute, secret-free
-    preview: str  # human-readable rendering of exactly what will happen
+    action: str
+    payload: Dict[str, Any]
+    preview: str
     created_at: str
     status: DraftStatus = "pending"
 
@@ -72,8 +72,6 @@ class DraftStore:
 
     def set_status(self, draft_id: str, status: DraftStatus) -> Draft:
         draft = self.get(draft_id)
-        # Persist a candidate first: approval must fail closed if the journal
-        # cannot record it, and existing references must retain the old state.
         candidate = draft.model_copy(update={"status": status})
         self._append(candidate)
         draft.status = status
@@ -87,8 +85,6 @@ class DraftStore:
 
     def __len__(self) -> int:
         return len(self._drafts)
-
-    # -- persistence ------------------------------------------------------
 
     def _append(self, draft: Draft) -> None:
         if not self._path:
@@ -115,14 +111,10 @@ class DraftStore:
                     try:
                         draft = Draft.model_validate_json(line)
                     except Exception:
-                        # Skipping a damaged approval/outcome could revive an
-                        # older pending record and authorize a duplicate write.
                         raise ValueError("Draft journal contains an invalid record; inspect and repair local state before startup.") from None
                     if draft.status == "approved":
-                        # A restart cannot prove whether an approved action
-                        # submitted. Preserve uncertainty until reconciliation.
                         draft.status = "uncertain"
-                    self._drafts[draft.draft_id] = draft  # last write wins
+                    self._drafts[draft.draft_id] = draft
             logger.info("Loaded %d draft(s) from %s", len(self._drafts), self._path)
         except Exception:
             logger.exception("Failed to load drafts from %s", self._path)

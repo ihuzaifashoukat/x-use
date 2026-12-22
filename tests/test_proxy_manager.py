@@ -120,14 +120,13 @@ class TestRoundRobinStrategy:
         for _ in range(4):
             manager.resolve("pool:resi")
         state = json.loads((tmp_path / "proxy_state.json").read_text(encoding="utf-8"))
-        assert state == {"resi": 1}  # 4 picks into a pool of 3 -> next index 1
+        assert state == {"resi": 1}
 
     def test_rotation_resumes_from_saved_state_across_instances(self, make_proxy_manager):
         first_manager = make_proxy_manager(strategy="round_robin")
         assert first_manager.resolve("pool:resi") == POOL[0]
         assert first_manager.resolve("pool:resi") == POOL[1]
 
-        # A new manager over the same state file continues where the last one stopped.
         second_manager = make_proxy_manager(strategy="round_robin")
         assert second_manager.resolve("pool:resi") == POOL[2]
 

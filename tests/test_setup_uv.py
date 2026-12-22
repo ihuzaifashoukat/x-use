@@ -103,7 +103,6 @@ def test_fresh_setup_prefers_validated_caller_python(monkeypatch, version, tmp_p
     assert setup_uv._python_target(None, tmp_path / ".venv/Scripts/python.exe") == "C:/Python/python.exe"
 
 
-# 3.11.0-3.11.4 cannot install the patched soupsieve that requires-python demands.
 @pytest.mark.parametrize("version", [(3, 9, 0), (3, 10, 0), (3, 11, 0), (3, 11, 4), (3, 15, 0), (4, 0, 0)])
 def test_fresh_setup_falls_back_to_supported_python_for_unvalidated_caller(monkeypatch, version, tmp_path):
     monkeypatch.setattr(setup_uv.sys, "version_info", version)

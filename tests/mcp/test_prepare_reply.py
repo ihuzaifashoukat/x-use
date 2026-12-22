@@ -6,7 +6,7 @@ import pytest
 
 from xuse.models import ScrapedTweet
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     accounts,
     assert_error_envelope,
     browser_factory,
@@ -48,9 +48,8 @@ async def test_prepare_reply_returns_context_without_llm(
     assert result["tweet_id"] == "12345"
     assert result["author"] == "@someone"
     assert "MCP servers" in result["text_content"]
-    assert result["account_keywords"] == ["ai"]  # from the acc1 fixture
+    assert result["account_keywords"] == ["ai"]
     assert result["max_reply_chars"] == 270
-    # Read-only: no browser started (scrape stubbed), no draft created.
     assert browser_factory.created == []
     assert len(draft_store) == 0
 

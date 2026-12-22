@@ -73,14 +73,11 @@ def profile_server(make_config_loader, tmp_path, monkeypatch):
             return {"success": True}
 
         async def unlock_messages(self, pin):
-            # The secret is validated at the fake boundary without recording it.
             assert pin.isdigit() and 4 <= len(pin) <= 12
             self.read("unlock_messages")
             return {"success": True}
 
     class Pool:
-        # A warm pool deliberately does not recheck activation itself. The
-        # shared MCP boundary must stop reads before reserving or acquiring it.
         backend = "patchright"
         idle_timeout_seconds = 600
 

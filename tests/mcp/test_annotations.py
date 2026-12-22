@@ -13,7 +13,7 @@ All tests run against injected fakes, no browser and no network.
 """
 import pytest
 
-from helpers import (  # noqa: F401 - imported fixtures register for this module
+from helpers import (  # noqa: F401
     accounts,
     browser_factory,
     config_loader,
@@ -26,7 +26,6 @@ from helpers import (  # noqa: F401 - imported fixtures register for this module
     session_pool,
 )
 
-# Reads that never mutate anything, local or remote.
 READ_ONLY = {
     "get_bookmarks", "get_conversation_controls",
     "get_runtime_info", "preview_campaign_message",
@@ -40,8 +39,6 @@ READ_ONLY = {
     "list_leads", "get_lead", "get_campaign", "list_campaigns", "get_campaign_summary",
 }
 
-# Reads and writes that cross the network: x.com through the browser, or the
-# configured LLM. A host cannot treat any of these as replayable.
 OPEN_WORLD = {
     "get_bookmarks", "get_conversation_controls",
     "get_account_analytics",
@@ -55,10 +52,8 @@ OPEN_WORLD = {
     "get_home_feed", "get_notifications", "resume_account_actions", "unlock_inbox",
 }
 
-# Tools that remove existing configuration, as opposed to adding to it.
 DESTRUCTIVE = {"remove_account", "remove_proxy", "approve_draft"}
 
-# The only two tools that can turn stored intent into a public action on X.
 PUBLISH_GATES = {"approve_draft", "process_queue", "continue_thread"}
 
 

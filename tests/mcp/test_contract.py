@@ -14,7 +14,7 @@ from xuse.mcp.drafts import DraftStore
 from xuse.mcp.server import create_server
 from xuse.mcp.sessions import SessionPool
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     accounts,
     assert_error_envelope,
     browser_factory,
@@ -29,7 +29,6 @@ from helpers import (  # noqa: F401 — imported fixtures register for this modu
     session_pool,
 )
 
-# Every documented tool and the parameter names each must accept.
 EXPECTED_TOOLS: Dict[str, Dict[str, Any]] = {
     "get_runtime_info": {"params": set(), "required": set()},
     "preview_campaign_message": {"params": {"account", "campaign_id", "lead_id"},

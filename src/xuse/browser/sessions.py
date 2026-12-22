@@ -97,8 +97,6 @@ class _ProcessInspector:
                     except (OSError, ValueError, IndexError):
                         continue
             return result
-        # macOS and older POSIX platforms can verify natural drainage, but
-        # cannot atomically signal a creation identity. No PID kill fallback.
         output = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart="],
                                 capture_output=True, text=True, timeout=3, check=True,
                                 env={**os.environ, "LC_ALL": "C"}).stdout
@@ -106,8 +104,6 @@ class _ProcessInspector:
         for line in output.splitlines():
             parts = line.split(None, 2)
             if len(parts) == 3:
-                # BSD ps pads lstart to its column width, even as the final
-                # field. Keep strict date parsing after removing that padding.
                 birth = time.mktime(time.strptime(parts[2].strip(), "%a %b %d %H:%M:%S %Y"))
                 result[int(parts[0])] = (int(parts[1]), birth)
         return result
@@ -168,9 +164,7 @@ class _ProcessInspector:
         if not job:
             raise OSError()
         limits = Extended()
-        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE; no breakaway.
-        # SET_QUOTA is required only to assign this known driver to its job;
-        # descendant handles request only inspection/signal permissions.
+        limits.basic.flags = 0x2000
         assignment = kernel.OpenProcess(0x100 | 1 | 0x1000, False, process.pid)
         times = [t.FILETIME() for _ in range(4)]
         verified = assignment and kernel.GetProcessTimes(assignment, *(c.byref(item) for item in times))
@@ -188,8 +182,6 @@ class _ProcessInspector:
         return job
 
     def job_exited(self, job):
-        # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION: four int64 times, then
-        # PageFaultCount, TotalProcesses, ActiveProcesses, TerminatedProcesses.
         accounting = (self.ctypes.c_uint64 * 6)()
         if not self.kernel.QueryInformationJobObject(job, 1, accounting, self.ctypes.sizeof(accounting), None):
             raise OSError()
@@ -215,7 +207,7 @@ class _OwnedProcess:
         if not self.alive():
             return
         if self.token is None:
-            raise OSError()  # Retain ownership when atomic signaling is unavailable.
+            raise OSError()
         if self.inspector.kernel:
             if not self.inspector.kernel.TerminateProcess(self.token, 1) and self.alive():
                 raise OSError()
@@ -300,12 +292,10 @@ class _OwnedBrowserProcesses:
                 try:
                     process = self.inspector.pin(pid, birth, cutoff)
                 except ProcessLookupError:
-                    # A child born during the snapshot is still live and must
-                    # not silently turn incomplete capture into exit proof.
                     current = self.inspector.snapshot().get(pid)
                     if current is not None and current[0] == parent:
                         self.pending[pid] = (parent, birth)
-                    continue  # Never signal an identity we could not pin.
+                    continue
                 except OSError:
                     self.pending[pid] = (parent, birth)
                     continue
@@ -320,9 +310,6 @@ class _OwnedBrowserProcesses:
     def exited(self):
         if self.job is not None and not self.inspector.job_exited(self.job):
             return False
-        # Windows Job accounting can reach zero while processes are still
-        # terminating and their pinned handles remain nonsignaled. Releasing
-        # account ownership requires actual exit, not the start of teardown.
         return self.complete and all(not process.alive() for process in self.processes.values())
 
     def terminate(self):
@@ -330,9 +317,6 @@ class _OwnedBrowserProcesses:
             if not self.inspector.kernel.TerminateJobObject(self.job, 1) and not self.exited():
                 raise OSError()
             return
-        # Atomic SIGSTOP prevents the pinned Linux parents creating children
-        # while their final descendant identities are captured. No killpg/PID
-        # fallback can accidentally signal a reused or unrelated identity.
         try:
             stable = False
             for _ in range(3):
@@ -349,10 +333,8 @@ class _OwnedBrowserProcesses:
                 try:
                     process.terminate()
                 except OSError:
-                    pass  # Unsupported signaling must still allow natural exit.
+                    pass
         finally:
-            # A failed capture/signal must not leave surviving owned Linux
-            # processes frozen, preventing their own natural exit/recovery.
             for process in self.processes.values():
                 with suppress(OSError):
                     process.resume()
@@ -498,7 +480,6 @@ def _proxy_config(value: Any) -> Optional[dict]:
             if len(host) > 254 or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?", label) for label in labels):
                 raise ValueError()
         if parsed.scheme == "socks5" and parsed.username is not None:
-            # Chromium supports SOCKS5 transport, but not SOCKS authentication.
             raise ValueError()
         result = {"server": parsed.scheme + "://" + host + (":" + str(port) if port else "")}
         for key, encoded in (("username", parsed.username), ("password", parsed.password)):
@@ -560,7 +541,6 @@ def resolve_account_proxy(config_loader, account: dict) -> Optional[dict]:
             raise SessionError("invalid_proxy")
         index = int(hashlib.sha256(account_id.encode("utf-8")).hexdigest(), 16) % len(members)
         value = _expand_proxy_environment(members[index])
-    # A configured route cannot silently become a direct connection.
     if not value:
         raise SessionError("invalid_proxy")
     return _proxy_config(value)
@@ -703,8 +683,6 @@ class PlaywrightSessionPool:
             raise error
 
     def _cancel_start(self, task):
-        # Concurrent account-close and caller-cancellation requests must not
-        # inject a second cancellation into the startup's shielded disposal.
         if task not in self._cancelled_starts:
             self._cancelled_starts.add(task)
             task.cancel()
@@ -717,9 +695,6 @@ class PlaywrightSessionPool:
         self._starting_accounts.add(account_id)
         try:
             try:
-                # wait_for on Python 3.10 can swallow caller cancellation
-                # when startup finishes in the same loop turn. wait keeps
-                # cancellation distinct from task completion.
                 done, _ = await asyncio.wait({start_task}, timeout=self.cold_start_timeout_seconds)
                 if not done:
                     self._cancel_start(start_task)
@@ -732,10 +707,6 @@ class PlaywrightSessionPool:
                     raise SessionError("startup_timeout")
                 entry = start_task.result()
             except asyncio.CancelledError:
-                # Cancellation can arrive after cold start succeeded but
-                # before wait hands its entry back to this caller. The
-                # completed entry is not yet tracked in _entries, so close
-                # it explicitly rather than losing its context and owner.
                 self._cancel_start(start_task)
                 try:
                     abandoned = await start_task
@@ -785,8 +756,6 @@ class PlaywrightSessionPool:
             entry.lock.release()
 
     def _check_session_transport(self, entry):
-        # Expiry is reported before handing a page to an action. Recovery stays
-        # explicit: never silently replay a write or replace an active account.
         try:
             connected = getattr(self._browser, "is_connected", None)
             if callable(connected) and not connected():
@@ -814,8 +783,6 @@ class PlaywrightSessionPool:
             return
         if entry.closing:
             if not wait:
-                # Shutdown must not wait behind an action merely because an
-                # ordinary close was already waiting for that action's lock.
                 entry.force_close.set()
             await entry.close_done.wait()
             if self._entries.get(account_id) is entry:
@@ -834,8 +801,6 @@ class PlaywrightSessionPool:
                 if lock_waiter.done() and not lock_waiter.cancelled():
                     acquired = lock_waiter.result()
         except asyncio.CancelledError:
-            # Cancellation may arrive just after the waiter acquired the
-            # lock. Release only a lock proven to be owned by this close.
             if lock_waiter is not None and lock_waiter.done() and not lock_waiter.cancelled():
                 entry.lock.release()
             entry.closing = False
@@ -849,8 +814,6 @@ class PlaywrightSessionPool:
             try:
                 await self._cleanup(entry.context, entry.owner_lock)
             finally:
-                # Caller cancellation must not make an authenticated context
-                # look disposed while its shielded cleanup is still running.
                 self._entries.pop(account_id, None)
                 if acquired:
                     entry.lock.release()
@@ -880,16 +843,12 @@ class PlaywrightSessionPool:
             task = asyncio.create_task(finish())
             self._config_close_tasks[account_id] = task
             def completed(done):
-                # A cancelled tool caller no longer retrieves the result, but
-                # the pool still owns cleanup and must consume its exception.
                 if not done.cancelled():
                     done.exception()
             task.add_done_callback(completed)
         await asyncio.shield(task)
 
     async def close_all(self):
-        # Keep process handles and cleanup alive when the shutdown caller is
-        # cancelled; cancellation is still delivered to that caller.
         self._closed = True
         if self._shutdown_task is None or self._shutdown_task.done():
             self._shutdown_task = asyncio.create_task(self._close_all())
@@ -907,8 +866,6 @@ class PlaywrightSessionPool:
             self._cancel_start(task)
         if starts:
             await asyncio.gather(*starts, return_exceptions=True)
-        # Idle teardown also owns the creation lock. Drain it before taking
-        # that lock, never gather its waiter while holding the same lock.
         if self._retire_task is not None:
             await asyncio.shield(self._retire_task)
         async with self._create_lock:
@@ -951,7 +908,6 @@ class PlaywrightSessionPool:
                 self._process_guard.close()
                 self._process_guard = None
         else:
-            # A new launch must never overwrite unconfirmed process handles.
             self._closed = True
         return terminated
 
@@ -962,8 +918,6 @@ class PlaywrightSessionPool:
                         or time.monotonic() - self._runtime_last_used < self.idle_timeout_seconds):
                     return
                 await self._close_runtime()
-        # The lock belongs to this shielded task. Cancelling the reaper during
-        # shutdown must not let startup race a still-running runtime teardown.
         if self._retire_task is None or self._retire_task.done():
             self._retire_task = asyncio.create_task(finish())
         task = self._retire_task
@@ -994,9 +948,6 @@ class PlaywrightSessionPool:
                 raise SessionError("startup_failed")
             channel = self.config_loader.get_setting("mcp.browser_channel",
                 self.config_loader.get_setting("browser_settings.channel", None))
-            # A warm process can later host proxied accounts. Restrict WebRTC
-            # for its whole lifetime so UDP cannot bypass those HTTP routes.
-            # X-use does not implement voice/video calling.
             launch_options = {"headless": headless, "args": [
                 "--webrtc-ip-handling-policy=disable_non_proxied_udp",
                 "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
@@ -1009,8 +960,6 @@ class PlaywrightSessionPool:
             self._runtime, self._browser = runtime, browser
             await self._capture_owned_processes(browser)
             self._runtime_last_used = time.monotonic()
-            # Failed account authentication still leaves an idle runtime to
-            # reclaim; do not wait for the first successful SessionEntry.
             self._ensure_reaper()
             return browser
         except asyncio.CancelledError:
@@ -1052,8 +1001,6 @@ class PlaywrightSessionPool:
             owner = AccountOwnerLock(hashlib.sha256(identity.encode("utf-8")).hexdigest(), self._lock_directory)
             owner.acquire()
             proxy = resolve_account_proxy(self.config_loader, account)
-            # A rejected account must not evict another account's healthy
-            # context before its own credentials and route are validated.
             if len(self._entries) >= self.max_sessions:
                 candidates = [(key, value) for key, value in self._entries.items()
                               if not value.lock.locked() and not value.closing]
@@ -1102,9 +1049,6 @@ class PlaywrightSessionPool:
                         await asyncio.wait_for(context.close(), 10)
                         terminated = True
                     except Exception:
-                        # A timed-out close could leave an authenticated page
-                        # running. Stop the process before releasing ownership,
-                        # and prevent further actions on the damaged runtime.
                         self._closed = True
                         if self._browser is not None:
                             try:
@@ -1118,8 +1062,6 @@ class PlaywrightSessionPool:
                                 terminated = True
                             except Exception:
                                 pass
-                    # A disconnected driver can return success from close()
-                    # while its authenticated Chromium process is still alive.
                     try:
                         disconnected = self._process_guard is not None and (
                             self._browser is None or not self._browser.is_connected())
@@ -1136,9 +1078,6 @@ class PlaywrightSessionPool:
                         with suppress(OSError):
                             owner.release()
                     else:
-                        # Keep the OS lock until close_all proves termination
-                        # or process exit releases it. Never permit concurrent
-                        # sessions because cleanup failed.
                         self._stranded_owners.add(owner)
         task = asyncio.create_task(finish())
         self._cleanup_tasks.add(task)
@@ -1148,11 +1087,9 @@ class PlaywrightSessionPool:
     async def _start_owned_processes(self, runtime):
         impl = getattr(runtime, "_impl_obj", None)
         if impl is None and self._factory is not None:
-            return  # Explicit fake-runtime seam.
+            return
         process = _driver_process(runtime)
         if process is None:
-            # Ownership tracking is what makes idle reclamation and shutdown
-            # safe. Refuse to run an untracked authenticated browser.
             error = SessionError("startup_failed")
             error.operator_hint = (
                 f"The installed {self.backend} driver layout is not supported for process "
@@ -1184,7 +1121,7 @@ class PlaywrightSessionPool:
     async def _capture_owned_processes(self, browser):
         cdp_factory = getattr(browser, "new_browser_cdp_session", None)
         if not callable(cdp_factory) and self._factory is not None:
-            return  # Explicit fake-driver seam; native factories still capture.
+            return
         cdp = await cdp_factory()
         try:
             info = await cdp.send("SystemInfo.getProcessInfo")
@@ -1226,17 +1163,10 @@ class PlaywrightSessionPool:
                 if await asyncio.to_thread(guard.exited):
                     return True
                 await asyncio.to_thread(guard.terminate)
-                # Abrupt driver death can leave Chromium finishing kernel
-                # teardown beyond three seconds even after Job termination.
-                # Match the other bounded close steps; preserve ownership if
-                # the pinned processes still have not exited at the deadline.
                 deadline = time.monotonic() + _PROCESS_DRAIN_TIMEOUT_SECONDS
                 next_refresh = time.monotonic() + 0.2
                 while time.monotonic() < deadline:
                     if getattr(guard, "pending", None) and time.monotonic() >= next_refresh:
-                        # An unpinned transient child can disappear during
-                        # teardown. Refresh that evidence instead of retaining
-                        # stale uncertainty until a second close_all call.
                         await asyncio.to_thread(guard.refresh)
                         next_refresh = time.monotonic() + 0.2
                     if await asyncio.to_thread(guard.exited):

@@ -36,8 +36,6 @@ def fast_waits_and_no_sleeps(monkeypatch):
             raise TimeoutException("fast-wait: condition never satisfied")
 
     monkeypatch.setattr(rt, "WebDriverWait", FastWait)
-    # retweet_handler delegates error-toast detection to reply_handler, whose
-    # WebDriverWait reference must be fast too (otherwise: real 3s polls).
     import xuse.features.publisher.reply_handler as rh
 
     monkeypatch.setattr(rh, "WebDriverWait", FastWait)
@@ -155,7 +153,6 @@ class TestAlreadyReposted:
         result = rt.retweet_or_quote(bm, tweet(), final_quote_text="my thoughtful quote")
 
         assert result is False
-        # The quote composer must never be sought after the early verdict.
         assert QUOTE_OPT_Q not in refs["driver"].queries
         assert QUOTE_POST_Q not in refs["driver"].queries
 
@@ -185,7 +182,7 @@ class TestPlainRetweet:
         driver = refs["driver"]
 
         def open_menu():
-            refs["confirm_btn"] = El()  # click never flips the button state
+            refs["confirm_btn"] = El()
             driver._routes[DROPDOWN_Q] = El(routes={RT_CONFIRM_Q: refs["confirm_btn"]})
 
         refs["rt_icon"]._on_click = open_menu
@@ -219,7 +216,6 @@ class TestQuoteTweet:
         bm, refs = build()
 
         def detach():
-            # Composer re-render: the quote textarea node is discarded.
             refs["driver"]._routes[QUOTE_TA_Q].stale = True
 
         self._wire_quote_ui(refs, on_post=detach)

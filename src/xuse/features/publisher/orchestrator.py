@@ -15,7 +15,6 @@ from .reply_handler import reply_to_tweet as do_reply
 from .retweet_handler import retweet_or_quote as do_retweet_or_quote
 
 
-# Configure logging once at import-time for this package
 _config_loader_instance = ConfigLoader()
 setup_logger(_config_loader_instance)
 logger = logging.getLogger(__name__)
@@ -43,12 +42,10 @@ class TweetPublisher:
         if content is None:
             logger.error("Cannot publish without content.")
             return False
-        # 1) Generate text if needed
         tweet_text = await generate_post_text_if_needed(
             content.text, llm_settings, self.llm_service
         ) if content and content.text else (content.text if content else "")
 
-        # 2) Prepare media (download URLs, merge with local paths). Pass BrowserManager for authenticated downloads.
         try:
             final_media_paths = await prepare_media_paths(content, self.media_dir, self.browser_manager)
         except Exception as exc:
@@ -59,7 +56,6 @@ class TweetPublisher:
             logger.error("Some requested media could not be prepared; no post submitted.")
             return False
 
-        # 3) Compose and post
         return compose_and_post(
             self.browser_manager,
             self.account_config,

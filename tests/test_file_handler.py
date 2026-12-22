@@ -61,7 +61,6 @@ class TestLoad:
         """Dedup is permanent: keys must not expire at midnight UTC (the MCP
         server restarts per client launch and reloads this set)."""
         file_handler.save_processed_action_key("reply_acc1_today", timestamp=_now_utc_iso())
-        # 25+ hours back is never "today", regardless of when the test runs.
         old_ts = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
         file_handler.save_processed_action_key("reply_acc1_yesterday", timestamp=old_ts)
 
@@ -100,7 +99,6 @@ class TestLoad:
             "reply_acc2_222,another note\n",
             encoding="utf-8",
         )
-        # Without a timestamp column there is no daily scoping: everything loads.
         assert file_handler.load_processed_action_keys() == {
             "like_acc1_111",
             "reply_acc2_222",
@@ -171,5 +169,4 @@ class TestDedupRoundTrip:
         key = "reply_acc1_123"
         file_handler.save_processed_action_key(key, timestamp=_now_utc_iso())
         file_handler.save_processed_action_key(key, timestamp=_now_utc_iso())
-        # On disk twice (append-only log) but dedups to one set member.
         assert file_handler.load_processed_action_keys() == {key}

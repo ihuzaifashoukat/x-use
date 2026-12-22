@@ -48,40 +48,31 @@ def retweet_or_quote(
             return False
         time.sleep(random.uniform(2.0, 3.8))
 
-        # Match the article by exact status id: contains(@href, ...) would
-        # prefix-match a different tweet whose id starts with this one.
         main_tweet_element = WebDriverWait(driver, 15).until(
             lambda d: find_article_with_status_id(d, str(original_tweet.tweet_id))
         )
 
-        # If already reposted, the action button is 'unretweet'.
         try:
             already_reposted_btn = WebDriverWait(main_tweet_element, 3).until(
                 EC.presence_of_element_located((By.XPATH, ".//button[@data-testid='unretweet']"))
             )
             if already_reposted_btn:
                 if is_quote_tweet:
-                    # A quote was requested but the quote composer is not
-                    # reachable from this state — do NOT claim success and
-                    # silently drop the quote text.
                     logger.error(
                         f"Tweet {original_tweet.tweet_id} is already reposted; the requested "
                         "quote was not posted. Reporting failure instead of a fabricated success."
                     )
                     return False
-                # Plain retweet is idempotent: already reposted == desired state.
                 logger.info(f"Tweet {original_tweet.tweet_id} already reposted. Skipping confirm.")
                 return True
         except TimeoutException:
             pass
 
-        # Otherwise click the retweet (repost) icon
         try:
             retweet_icon_button = WebDriverWait(main_tweet_element, 8).until(
                 EC.element_to_be_clickable((By.XPATH, ".//button[@data-testid='retweet']"))
             )
         except TimeoutException:
-            # As a fallback, the button might be present but not immediately clickable; try presence then JS click
             retweet_icon_button = WebDriverWait(main_tweet_element, 8).until(
                 EC.presence_of_element_located((By.XPATH, ".//button[@data-testid='retweet']"))
             )
@@ -100,7 +91,6 @@ def retweet_or_quote(
         time.sleep(0.6)
 
         if is_quote_tweet:
-            # Generic, resilient selection for quote option
             try:
                 quote_option = WebDriverWait(driver, 5).until(
                     EC.element_to_be_clickable((By.XPATH, "//div[@role='menuitem' and contains(., 'Quote')]"))
@@ -124,7 +114,6 @@ def retweet_or_quote(
                 quote_text_area.send_keys(Keys.BACKSPACE)
             except Exception:
                 pass
-            # Enforce platform cap for quote text as safety
             safe_quote = (final_quote_text or "")[:270]
             quote_text_area.send_keys(safe_quote)
             logger.info("Typed quote text.")
@@ -150,7 +139,6 @@ def retweet_or_quote(
                 )
                 return False
         else:
-            # Wait for either the confirm button inside Dropdown or the dropdown text fallbacks
             confirm_retweet_button = None
             last_error = None
             for attempt in range(3):
@@ -161,7 +149,6 @@ def retweet_or_quote(
                     )
                 except TimeoutException as e:
                     last_error = e
-                # Preferred: explicit retweetConfirm within dropdown
                 if dropdown is not None and confirm_retweet_button is None:
                     try:
                         confirm_retweet_button = WebDriverWait(dropdown, 4).until(
@@ -169,7 +156,6 @@ def retweet_or_quote(
                         )
                     except TimeoutException as e:
                         last_error = e
-                # Fallback: text contains Repost/Retweet
                 if confirm_retweet_button is None:
                     try:
                         confirm_retweet_button = WebDriverWait(driver, 4).until(
@@ -179,7 +165,6 @@ def retweet_or_quote(
                         last_error = e
                 if confirm_retweet_button:
                     break
-                # If menu not found, retry the icon click
                 try:
                     driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", retweet_icon_button)
                 except Exception:
@@ -194,7 +179,6 @@ def retweet_or_quote(
                 time.sleep(0.8)
 
             if not confirm_retweet_button:
-                # Before failing, if the tweet now shows unretweet, consider it successful
                 try:
                     WebDriverWait(main_tweet_element, 3).until(
                         EC.presence_of_element_located((By.XPATH, ".//button[@data-testid='unretweet']"))
@@ -214,9 +198,6 @@ def retweet_or_quote(
                 driver.execute_script("arguments[0].click();", confirm_retweet_button)
             logger.info("Clicked 'Repost' (confirm retweet) option.")
 
-            # Confirmation: a successful repost flips the action button to
-            # 'unretweet' (same state-flip idiom as the like flow). Without
-            # the flip there is no evidence the repost happened.
             try:
                 WebDriverWait(main_tweet_element, 8).until(
                     EC.presence_of_element_located((By.XPATH, ".//button[@data-testid='unretweet']"))
@@ -228,7 +209,6 @@ def retweet_or_quote(
                 )
                 return False
 
-        # Light backoff after action to avoid rapid-fire sequences
         time.sleep(random.uniform(2.0, 4.5))
         logger.info(f"{action_type_log} for tweet {original_tweet.tweet_id} successful.")
         return True

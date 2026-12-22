@@ -16,8 +16,6 @@ from xuse.queue import QueueStore
 from helpers import call_tool, make_account, FakeMetrics
 
 
-# These phases include private SQLite I/O with a 10 s connection timeout.
-# A fixture phase is an ordering assertion, not a 2 s storage latency contract.
 STORAGE_WAIT_SECONDS = 30
 
 
@@ -38,7 +36,6 @@ async def wait_for_tool_phase(task, event):
 
 
 async def settled_tool_result(task):
-    # Observe owned work without wait_for injecting another cancellation.
     done, _ = await asyncio.wait({task}, timeout=STORAGE_WAIT_SECONDS)
     assert task in done, "Tool did not settle after the fixture released it"
     return task.result()
@@ -320,7 +317,6 @@ async def test_approved_quote_draft_reaches_the_async_browser_with_its_target(as
     draft = await call_tool(async_server, "post_tweet", {"account": "acc1", "text": "my take", "quote_tweet_url": quoted})
     assert (await call_tool(async_server, "approve_draft", {"draft_id": draft["draft_id"]}))["ok"]
     assert ctx.session_pool.browser.calls == [("post", "my take", quoted)]
-    # The same text as a plain post is a different post, not a dedup hit.
     ctx.draft_mode = False
     assert (await call_tool(async_server, "post_tweet", {"account": "acc1", "text": "my take"}))["ok"]
     assert ctx.session_pool.browser.calls[-1] == ("post", "my take")
@@ -333,7 +329,6 @@ async def test_quote_dedup_keys_on_the_tweet_id_not_the_url_spelling(async_serve
     quoted = "https://x.com/person/status/123"
     assert (await call_tool(async_server, "post_tweet",
                             {"account": "acc1", "text": "my take", "quote_tweet_url": quoted}))["ok"]
-    # X's share button appends tracking parameters to the same permalink.
     again = await call_tool(async_server, "post_tweet",
                             {"account": "acc1", "text": "my take", "quote_tweet_url": quoted + "?s=46&t=abc"})
     assert again["ok"] is False and again["error"]["reason"] == "already_executed"
@@ -345,8 +340,6 @@ async def test_pin_never_enters_policy_database_or_tool_result(async_server, mon
     from itertools import count
     from uuid import UUID
 
-    # A random UUID can contain the four test PIN digits by coincidence.
-    # Keep unique fixture IDs deterministic so both leakage scans stay strict.
     identifiers = count(1)
     monkeypatch.setattr("xuse.mcp.safety.uuid4", lambda: UUID(int=next(identifiers)))
     monkeypatch.setenv("XUSE_INBOX_PIN", "1234")
@@ -408,8 +401,6 @@ async def test_send_timeout_preserves_action_id_and_prevents_retry(async_server,
         original_reserve = ctx.safety_store.reserve
 
         def delayed_reserve(*args, **kwargs):
-            # Prove that storage latency cannot move this send-phase assertion
-            # into reservation cancellation, which has separate coverage below.
             threading.Event().wait(reserve_delay)
             return original_reserve(*args, **kwargs)
 
@@ -431,8 +422,6 @@ async def test_send_timeout_preserves_action_id_and_prevents_retry(async_server,
             finally:
                 phase_waiter.cancel()
                 await asyncio.gather(phase_waiter, return_exceptions=True)
-        # Keep the real deadline and production cancellation/drain behavior;
-        # only its fixture phase changes, not the timeout result or cleanup.
         return await original_wait(tasks, timeout=timeout, return_when=return_when)
 
     monkeypatch.setattr(asyncio, "wait", send_deadline_wait)
@@ -527,8 +516,6 @@ async def test_repeated_cancellation_settles_ledger_before_releasing_account(
         timeout_phase = sending if boundary == "uncertain_finish" else entered
 
         async def phase_deadline_wait(tasks, *, timeout=None, return_when=asyncio.ALL_COMPLETED):
-            # This test targets cancellation at a selected action phase. Arm
-            # the real tool deadline there, after unrelated reservation I/O.
             if timeout == 1:
                 phase_waiter = asyncio.create_task(timeout_phase.wait())
                 try:
@@ -538,7 +525,6 @@ async def test_repeated_cancellation_settles_ledger_before_releasing_account(
                     )
                     assert done, "Tool did not reach the selected cancellation phase"
                     if phase_waiter not in done:
-                        # Deliver an early real operation failure immediately.
                         return await original_wait(tasks, timeout=0, return_when=return_when)
                 finally:
                     phase_waiter.cancel()
@@ -558,9 +544,6 @@ async def test_repeated_cancellation_settles_ledger_before_releasing_account(
         try:
             return await call_tool(async_server, "approve_draft", {"draft_id": draft["draft_id"]})
         except asyncio.CancelledError as exc:
-            # Python 3.10 may replace the error when awaiting a cancelled
-            # Task. Check the ID at the tool boundary, where draft approval
-            # consumes it, instead of depending on Task exception identity.
             cancellation_ids.append(getattr(exc, "action_id", None))
             raise
 
@@ -573,8 +556,6 @@ async def test_repeated_cancellation_settles_ledger_before_releasing_account(
         if method == "finish":
             assert finish_statuses == ["succeeded" if boundary == "succeeded_finish" else "uncertain"]
         if trigger == "timeout":
-            # Observe the actual deadline before repeatedly cancelling its
-            # caller while the selected ledger call remains blocked.
             await wait_for_tool_phase(task, timeout_elapsed)
         else:
             task.cancel()
@@ -605,7 +586,7 @@ async def test_repeated_cancellation_settles_ledger_before_releasing_account(
     assert ctx.session_pool.started == (0 if boundary == "reserve" else 1)
     assert len(ctx.session_pool.browser.calls) == (1 if confirmed else 0)
     with ctx.safety_store.operation_lock("acc1"):
-        pass  # Cleanup completed before ownership returned to another caller.
+        pass
 
 
 @pytest.mark.asyncio
@@ -751,8 +732,6 @@ async def test_cancellation_racing_completed_failure_consumes_child_exception(as
         await settled_tool_result(caller)
     assert cancellation_ids == ["synthetic-action"]
     assert children[0].done() and not children[0].cancelled()
-    # asyncio uses this marker to emit "Task exception was never retrieved"
-    # at destruction. Do not retrieve the exception in the test itself.
     assert not children[0]._log_traceback
 
 

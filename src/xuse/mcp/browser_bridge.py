@@ -13,7 +13,6 @@ from .executor import ToolError, resolve_account, require_active
 from .read_cache import MISS
 
 logger = logging.getLogger(__name__)
-# Refusals raised strictly before any composer or send action on X.
 _KNOWN_UNSENT_REASONS = frozenset({"acceptance_required"})
 
 
@@ -38,7 +37,6 @@ async def ordinary_read(ctx, account, operation, *args, deadline=None):
 
 
 def uses_playwright(ctx):
-    # Both Chromium drivers share the async adapter and safety boundary.
     return getattr(ctx.session_pool, "backend", None) in ("patchright", "playwright")
 
 
@@ -156,8 +154,6 @@ async def _browser_call(ctx, account, operation, *args, kind="read", action_cont
                     action_context=action_context, recipient_validator=recipient_validator,
                     recovery_read=recovery_read, **kwargs)
             except BaseException as exc:
-                # Python 3.10 can replace a task's CancelledError at an await
-                # boundary. Keep the original ledger reference independently.
                 failure = exc
                 raise
 
@@ -166,9 +162,6 @@ async def _browser_call(ctx, account, operation, *args, kind="read", action_cont
         def recovery_id():
             action_id = getattr(failure, "action_id", None)
             if task.done() and not task.cancelled():
-                # Cancellation can race a completed non-cancellation failure.
-                # Retrieve that exception even when its captured ID is known,
-                # so the drained child never reports an unhandled exception.
                 exception = task.exception()
                 if exception is not None:
                     action_id = action_id or getattr(exception, "action_id", None)
@@ -217,7 +210,6 @@ async def _browser_call_locked(ctx, account, operation, *args, kind="read", acti
         material = json.dumps([operation, args, kwargs], sort_keys=True, default=str)
         action_key = hashlib.sha256(material.encode()).hexdigest()
     try:
-        # Reserve before startup as account login itself can encounter a block.
         if policy is not None:
             if recovery_read or kind == "unlock":
                 pause_token = await asyncio.to_thread(policy.pause_token, account)
@@ -227,9 +219,6 @@ async def _browser_call_locked(ctx, account, operation, *args, kind="read", acti
             try:
                 action_id = await asyncio.shield(reservation)
             except asyncio.CancelledError:
-                # A SQLite thread can commit after its caller is cancelled.
-                # Recover the committed ID before recording uncertainty so a
-                # timed-out draft never loses its recovery reference.
                 try:
                     await _drain_task(reservation)
                     action_id = reservation.result()
@@ -271,20 +260,15 @@ async def _browser_call_locked(ctx, account, operation, *args, kind="read", acti
                     outcome = "failed" if (kind in ("read", "unlock") or known_unsent) else "uncertain"
                     await _settled_thread_call(policy.finish, account, action_id, outcome, action_id=action_id)
                 except asyncio.CancelledError:
-                    # The ledger call settled before delivering cancellation.
-                    # Still apply a detected challenge pause and retain the
-                    # original failure's action ID for the outer caller.
                     pass
                 except Exception:
-                    # A committed reservation still blocks duplicates. Preserve
-                    # the original cancellation/error and its recovery ID.
                     logger.exception("Action outcome bookkeeping failed; reservation remains unresolved.")
             if getattr(exc, "reason", None) in ("login_required", "challenge", "rate_limited", "account_locked", "pin_required", "session_expired"):
                 try:
                     await _settled_thread_call(policy.pause, account, exc.reason,
                         preserve_manual=True, action_id=action_id)
                 except asyncio.CancelledError:
-                    pass  # Pause has settled; preserve the original failure.
+                    pass
                 except Exception:
                     logger.exception("Account pause bookkeeping failed.")
         raise

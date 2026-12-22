@@ -45,8 +45,6 @@ async def test_managed_browser_blocks_udp_with_a_working_native_baseline(driver,
             pytest.fail("Required browser driver unavailable")
         pytest.skip("Optional browser driver unavailable")
     channel = os.environ.get("XUSE_TEST_BROWSER_CHANNEL", "chrome")
-    # Match the CI fixtures: "chromium" selects the installed default bundled
-    # headless executable; named installed channels are explicit overrides.
     options = {"headless": True}
     settings = {"mcp": {"browser_backend": driver, "browser_headless": True}}
     if channel != "chromium":
@@ -73,8 +71,6 @@ async def test_managed_browser_blocks_udp_with_a_working_native_baseline(driver,
         try:
             protected = await pool._get_browser()
         except SessionError as error:
-            # This loopback-only launch has no accounts or credentials. Expose
-            # the raw startup cause here while production keeps it private.
             if error.__context__ is not None:
                 raise error.__context__ from error
             raise

@@ -17,8 +17,6 @@ __all__ = ["create_server", "main", "shutdown"]
 
 
 def __getattr__(name):
-    # Loading the package must not import services before the module/CLI
-    # entry point has reserved stdout for the MCP transport.
     if name not in __all__:
         raise AttributeError(name)
     if name == "main":

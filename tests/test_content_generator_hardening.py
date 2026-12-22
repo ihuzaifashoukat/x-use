@@ -31,8 +31,6 @@ class FakeLLMService:
 SETTINGS = LLMSettings()
 
 
-# --- fix 3: never return the prompt as post text ----------------------------
-
 
 @pytest.mark.asyncio
 async def test_total_llm_failure_returns_empty_not_the_prompt():
@@ -65,8 +63,6 @@ async def test_successful_generation_still_returns_text():
     assert "#coffee" in result
 
 
-# --- fix 14: explicit temperature=0.0 survives ------------------------------
-
 
 @pytest.mark.asyncio
 async def test_explicit_zero_temperature_is_not_overridden():
@@ -86,8 +82,6 @@ async def test_unset_temperature_defaults_to_07():
     await generate_post_text_if_needed("Write an engaging X post about: tea", SETTINGS, service)
     assert service.structured_calls[0]["temperature"] == 0.7
 
-
-# --- fix 15: verbatim ready text is not rewritten ---------------------------
 
 
 @pytest.mark.asyncio
@@ -113,7 +107,7 @@ async def test_instruction_shaped_text_is_treated_as_a_prompt():
     service = FakeLLMService(structured=(None, "down"), text="generated post")
     result = await generate_post_text_if_needed(
         "Write an engaging X (Twitter) post about: coffee", SETTINGS, service)
-    assert service.text_calls  # the LLM was consulted
+    assert service.text_calls
     assert result == "generated post"
 
 

@@ -14,8 +14,6 @@ from xuse.cli import app
 runner = CliRunner()
 
 
-# --- --help ------------------------------------------------------------------
-
 
 def test_help_lists_all_commands():
     result = runner.invoke(app, ["--help"])
@@ -23,8 +21,6 @@ def test_help_lists_all_commands():
     for command in ("run", "init", "mcp", "doctor"):
         assert command in result.output
 
-
-# --- run ---------------------------------------------------------------------
 
 
 def test_run_rejects_unknown_pipeline_with_exit_2():
@@ -48,7 +44,7 @@ def test_run_rejects_unknown_account_with_exit_2(monkeypatch):
             self.accounts_data = [{"account_id": "real_acc", "is_active": True}]
             self.global_settings = {}
 
-        async def run(self):  # pragma: no cover - must never be reached
+        async def run(self):  # pragma: no cover
             raise AssertionError("orchestrator.run() should not execute for an unknown account")
 
     monkeypatch.setattr(orchestrator_module, "TwitterOrchestrator", FakeOrchestrator)
@@ -56,10 +52,8 @@ def test_run_rejects_unknown_account_with_exit_2(monkeypatch):
     result = runner.invoke(app, ["run", "--account", "ghost"])
     assert result.exit_code == 2
     assert "ghost" in result.output
-    assert "real_acc" in result.output  # available accounts are listed
+    assert "real_acc" in result.output
 
-
-# --- doctor ------------------------------------------------------------------
 
 
 def _stub_doctor_checks(monkeypatch, checks_by_func):

@@ -26,7 +26,6 @@ def test_failed_attempts_and_daily_budget_survive_restart(tmp_path):
 
 def test_budget_reservation_is_atomic_between_clients(tmp_path):
     path = tmp_path / "shared.sqlite3"
-    # Initialize schema before racing independent clients.
     store(path).status("account")
 
     def reserve(index):

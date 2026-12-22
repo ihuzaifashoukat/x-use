@@ -47,7 +47,6 @@ class TestLoading:
         accounts_file = write_json(tmp_path / "accounts.json", ACCOUNTS)
         loader = ConfigLoader(settings_file=settings_file, accounts_file=accounts_file)
         assert loader.get_settings() == {}
-        # The valid file still loads.
         assert loader.get_accounts_config() == ACCOUNTS
 
     def test_directory_passed_as_file_yields_default(self, tmp_path):
@@ -74,7 +73,6 @@ class TestDotPathGetters:
         assert loader.get_setting("does.not.exist", "fallback") == "fallback"
 
     def test_path_through_non_dict_returns_default(self, loader):
-        # 'logging.level' is a string; descending further must not raise.
         assert loader.get_setting("logging.level.deeper", "fallback") == "fallback"
 
     def test_get_api_key(self, loader):
@@ -104,10 +102,7 @@ class TestPrecedenceInputs:
         accounts = [{"account_id": "a1", "action_config": {"max_likes_per_run": 9}}]
         loader = make_config_loader(settings=settings, accounts=accounts)
 
-        # Global value visible via settings...
         assert loader.get_setting("twitter_automation.action_config.max_likes_per_run") == 3
-        # ...and the per-account value is carried untouched on the account dict
-        # for the orchestrator/model layer to apply.
         assert loader.get_accounts_config()[0]["action_config"]["max_likes_per_run"] == 9
 
     def test_raw_json_types_preserved(self, make_config_loader):
@@ -117,6 +112,5 @@ class TestPrecedenceInputs:
         assert loader.get_setting("count") == 7
         assert loader.get_setting("ratio") == 0.5
         assert loader.get_setting("nothing") is None
-        # A present-but-null value is not the same as a missing key.
         assert loader.get_setting("nothing", "fallback") is None
         assert loader.get_setting("absent", "fallback") == "fallback"

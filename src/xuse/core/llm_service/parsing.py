@@ -25,9 +25,6 @@ def extract_json_from_response_text(text: str) -> Tuple[Optional[Dict[str, Any]]
             for i in range(start, len(text)):
                 ch = text[i]
                 if in_string:
-                    # Braces inside a JSON string literal must not affect the
-                    # depth balance; handle backslash escapes so an escaped
-                    # quote does not end the string early.
                     if escaped:
                         escaped = False
                     elif ch == '\\':
@@ -63,9 +60,6 @@ def extract_json_from_response_text(text: str) -> Tuple[Optional[Dict[str, Any]]
             return None, f"JSON parse failed: {e2} | Original candidate: {candidate[:2000]}"
 
     if not isinstance(parsed, dict):
-        # Only object-shaped JSON satisfies the extraction contract; arrays
-        # and scalars go down the error path so callers get a retry instead
-        # of a value that crashes on .get().
         return None, f"JSON candidate is not an object (got {type(parsed).__name__})"
     return parsed, None
 

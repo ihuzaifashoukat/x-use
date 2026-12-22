@@ -52,7 +52,7 @@ async def test_native_idle_reclamation_drains_owned_processes_and_reopens(driver
             try:
                 pins.append(inspector.pin(process.pid, process.birth, inspector.cutoff()))
             except ProcessLookupError:
-                pass  # A short-lived renderer may already have exited.
+                pass
         assert any(pin.pid == driver_process.pid for pin in pins)
         assert len(pins) > 1
         entry.last_used = pool._runtime_last_used = time.monotonic() - 10

@@ -107,7 +107,7 @@ async def test_native_modern_send_requires_causal_transition_and_lazy_control(ap
     assert await app.clicks() == 1 and len(app.requests) == before
     snapshot = await app.adapter._message_snapshot(await app.adapter._conversation_scope())
     assert snapshot[-1]["text"] == PAYLOAD
-    assert snapshot[-1]["direction"] == "unknown"  # Receipt alone never proves authorship on later reads.
+    assert snapshot[-1]["direction"] == "unknown"
     await assert_disposed(app)
 
 
@@ -283,7 +283,6 @@ async def test_native_modern_preclick_arrival_cannot_supply_causal_confirmation(
 
 def profile_document(*, wrong_profile=False, disabled=False, ambiguous=False, wrong_chat=False, identity_delay_ms=0, missing_identity=False):
     script = modern_chat_script(header="" if missing_identity else "bob" if wrong_chat else "alice", identity_delay_ms=identity_delay_ms)
-    # Keep chat inactive until the native profile Message action.
     script = script.replace("window.openFixtureChat();", "")
     return '<div data-testid="UserName">' + ("@bob" if wrong_profile else "@alice") + '</div>' + (
         '<button data-testid="sendDMFromProfile" aria-label="Message" ' + ("disabled" if disabled else "") + '>Message</button>'

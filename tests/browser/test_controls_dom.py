@@ -209,7 +209,6 @@ async def test_preexisting_delete_notification_is_not_new_evidence(app):
 @pytest.mark.parametrize('identity', ['alice', 'bob'])
 async def test_two_step_conversation_info_menu_requires_same_participant(app, identity):
     body = chat_controls('mute').replace("document.querySelector('[role=menu]').hidden=false", "document.querySelector('#info').hidden=false")
-    # Remove the separate deletion fixture so only the current info sheet exists.
     start = body.index('<div role="dialog" hidden>Delete conversation?')
     end = body.index('</div>', start) + len('</div>')
     body = body[:start] + body[end:]

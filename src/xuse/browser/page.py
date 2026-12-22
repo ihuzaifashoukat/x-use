@@ -1,4 +1,4 @@
-﻿"""Bounded X DOM reads and single-attempt writes using native Playwright.
+"""Bounded X DOM reads and single-attempt writes using native Playwright.
 
 Selectors intentionally fail closed when X changes. Successful writes carry
 observed DOM evidence; a click alone never constitutes success.
@@ -23,20 +23,14 @@ from .controls import ControlsMixin
 _HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 _STATUS = re.compile(r"^/(?:[A-Za-z0-9_]{1,15}|i/web)/status/([0-9]+)(?:/(?:photo|video)/[0-9]+)?/?$")
 _COUNT = re.compile(r"(?<![0-9.,])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+(?:\.[0-9]+)?)\s*([KMB])?(?![0-9.,])", re.I)
-# X serves two web apps. The modern one has almost no data-testid hooks: a post
-# is an <article> holding [data-post-avatar], and a quoted post is a nested
-# <article> inside [data-slot="embedded-tweet-frame"].
 _LEGACY_CARD = 'article[data-testid="tweet"]'
 _MODERN_CARD = 'article:not([data-testid="tweet"]):has([data-post-avatar])'
 _CARD = _LEGACY_CARD + ', ' + _MODERN_CARD
 _EMBEDDED = '[data-slot="embedded-tweet-frame"], [data-testid="quoteTweet"], div[role="link"]'
 _MODERN_OWN = ':not(article article *):not(:is(' + _EMBEDDED + ') *)'
-# Links the author wrote or attached can name any post, never this one.
 _WRITTEN = 'div[dir="auto"][lang], [id$="-text"], [id$="-attachments"], [id$="-social"], [id$="-reply"]'
 _QUOTED_DESCENDANTS = '[data-testid="quoteTweet"] *, div[role="link"] *, article[data-testid="tweet"] article[data-testid="tweet"] *'
 _PRIMARY_TIME = 'time:not(' + _QUOTED_DESCENDANTS + '):not(:is(' + _EMBEDDED + ') *)'
-# One toggle button per action carries aria-pressed in the modern app, where
-# the legacy app swaps between two data-testid controls.
 _MODERN_CONTROLS = {
     "like": '[data-engagement-action="like"] button[aria-pressed="false"]',
     "unlike": '[data-engagement-action="like"] button[aria-pressed="true"]',
@@ -198,8 +192,6 @@ def tweet_from_snapshot(data):
         return None
 
 
-# A time's parent permalink identifies the primary tweet. Selecting arbitrary
-# /status/ links can accidentally operate on an embedded quoted post.
 _LEGACY_SNAPSHOT = r"""card => {
   const own = node => node.closest('article') === card && !node.closest('@EMBEDDED@');
   const first = selector => [...card.querySelectorAll(selector)].find(own);
@@ -236,9 +228,6 @@ _LEGACY_SNAPSHOT = r"""card => {
     like_count:count('like') ?? count('unlike'),view_count:analytics ? analytics.textContent : null,
     profile_image_url:avatar && avatar.src, media};
 }""".replace("@EMBEDDED@", _EMBEDDED)
-# Every part of a modern card must agree on one post. A card whose permalink,
-# author or engagement controls conflict yields no status_url, so it is neither
-# read nor acted on.
 _MODERN_SNAPSHOT = r"""card => {
   const own = node => node.closest('article') === card && !node.closest('@EMBEDDED@');
   const all = selector => [...card.querySelectorAll(selector)].filter(own);
@@ -263,7 +252,6 @@ _MODERN_SNAPSHOT = r"""card => {
   const text = part('-text') || all('div[dir="auto"][lang]')[0] || null;
   const label = group ? group.getAttribute('aria-label') || '' : '';
   const number = '([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+(?:\\.[0-9]+)?[KMB]?)';
-  // The group label leaves out zero counts; each button states its own.
   const count = (action, noun) => {
     const total = label.match(new RegExp('(?:^|, )' + number + ' ' + noun + '(?=,|$)', 'i'));
     if (total) return total[1];
@@ -298,8 +286,6 @@ _MODERN_SNAPSHOT = r"""card => {
 }""".replace("@EMBEDDED@", _EMBEDDED).replace("@WRITTEN@", _WRITTEN)
 _SNAPSHOT = ("card => card.matches('article[data-testid=\"tweet\"]') ? (" + _LEGACY_SNAPSHOT +
              ")(card) : (" + _MODERN_SNAPSHOT + ")(card)")
-# The modern profile header has no hooks of its own: an <h1> name sits beside
-# the @handle, followed by the bio, links and the relationship counts.
 _MODERN_PROFILE = r"""handle => {
   const h1s = [...document.querySelectorAll('main h1')].filter(node => node.textContent.trim());
   if (h1s.length !== 1) return null;
@@ -405,8 +391,6 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         if not isinstance(refresh, bool) or (ready is not None and not callable(ready)):
             raise BrowserActionError("invalid_input")
         if not refresh and ready is not None and self.page.url == url:
-            # A stale/missing reuse record is not permission to reload away a
-            # challenge on the same route. Explicit refresh retains its meaning.
             await self.check_blocked()
         previous = self._reusable_navigation
         if not refresh and ready is not None and previous is not None:
@@ -435,12 +419,10 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
 
     async def _document_identity(self):
         try:
-            # A URL can survive a reload or SPA rewrite. Retain the document's
-            # navigation epoch and viewport, rather than trusting the URL alone.
             value = await self.page.evaluate("() => [performance.timeOrigin, scrollX, scrollY]")
             return value if isinstance(value, list) and len(value) == 3 else None
         except Exception:
-            return None  # Unavailable proof keeps full navigation enabled.
+            return None
 
     @_safe()
     async def check_blocked(self):
@@ -457,7 +439,6 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             ("login_required", self.page.get_by_test_id("loginButton")),
         ]
         if path in ("", "/"):
-            # The signed-out landing page swaps its login link for a password form.
             checks.append(("login_required", self.page.locator(
                 'a[href^="/i/jf/onboarding/web"]:visible, input[type="password"]:visible')))
         if path.startswith(("/messages", "/i/chat")):
@@ -585,8 +566,6 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                 continue
             card = cards.nth(index)
             if status_id(data.get("status_url")) == target:
-                # Bind the current card and primary permalink, never a recyclable
-                # positional row or an embedded quote's controls.
                 href = json.dumps(data["status_url"])
                 primary = self.page.locator(':scope[data-testid="tweet"] a[href=' + href + '] ' + _PRIMARY_TIME + ', '
                                             ':scope:not([data-testid="tweet"]) a[href=' + href + ']' + _MODERN_OWN +
@@ -721,8 +700,6 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
 
     async def _navigate_profile(self, handle, suffix=""):
         if suffix:
-            # The profile header proves the owner, not the selected replies or
-            # media panel. Keep tab reads fresh until native tab proof is known.
             await self.navigate("https://x.com/" + handle + suffix)
             return
 
@@ -801,9 +778,6 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                     if (await links.nth(link_index).inner_text()).strip().lower() == "@" + candidate.lower():
                         labelled_handles.add(candidate.lower())
             if len(identities) > 1:
-                # A biography can link to other accounts. The native avatar's
-                # identity plus a matching labelled profile link distinguishes
-                # the row owner without treating a mentioned user as a contact.
                 avatar = row.locator('[data-testid^="UserAvatar-Container-"]')
                 if await avatar.count() == 1 and await avatar.is_visible():
                     owner = (await avatar.get_attribute("data-testid") or "").removeprefix("UserAvatar-Container-").lower()
@@ -908,8 +882,6 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                 if own and str(tweet.user_handle).removeprefix("@").lower() not in own:
                     continue
                 if not own:
-                    # Without a known account handle, another author's matching
-                    # text is insufficient evidence. Use the submission toast.
                     continue
                 return self._result(action, tweet_id=tweet.tweet_id, tweet_url=str(tweet.tweet_url),
                                     reply_to=target, observed="new_own_permalink_and_text")
@@ -964,8 +936,6 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         links = user.locator("a[href]")
         link_count = await links.count()
         if link_count == 0:
-            # Current native previews link the avatar while the displayed
-            # User-Name handle is plain text. Require both identities to agree.
             if not isinstance(preview_author, str) or not _HANDLE.fullmatch(preview_author.removeprefix("@")):
                 raise BrowserActionError("tweet_not_found")
             handles = user.get_by_text(re.compile(r"^@[A-Za-z0-9_]{1,15}$"), exact=True)
@@ -999,15 +969,11 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             raise BrowserActionError("tweet_not_found")
         if preview_text == source_text:
             return
-        # Native media previews can append a displayed pic.x.com URL. This
-        # suffix is accepted only for media on the independently verified post.
         if verified.media and re.fullmatch(re.escape(source_text) + r"\s+https://\s*pic\.x\.com/[A-Za-z0-9]+", preview_text):
             return
         raise BrowserActionError("tweet_not_found")
 
     async def _verify_quote_target(self, composer, author):
-        # X's quote composer renders the quoted post inside the dialog with its
-        # author's handle. Without it the post would go out as a plain post.
         handles = composer.get_by_text(re.compile("^@" + re.escape(author) + "$", re.I), exact=True)
         if await handles.count() < 1 or not await handles.first.is_visible():
             raise BrowserActionError("tweet_not_found")
@@ -1063,9 +1029,6 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         return await self._observe_submission(before, text, action, target)
 
     async def _visible_composer(self):
-        # The outer dialog can inherit hidden visibility while its nested
-        # native composer overrides it. Bind to the one visible submit control
-        # and its nearest dialog instead of the first accessible-role match.
         buttons = self.page.locator('[data-testid="tweetButton"]:visible')
         await self._wait_visible(buttons)
         if await buttons.count() != 1:
@@ -1088,7 +1051,6 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             raise BrowserActionError("tweet_not_found")
         if await self.page.locator('[data-testid="tweetButton"]:visible').count():
             raise BrowserActionError("composer_not_empty")
-        # An already reposted target shows "unretweet"; its menu still offers Quote.
         repost = card.locator('[data-testid="retweet"]:not(' + _QUOTED_DESCENDANTS + '), '
                               '[data-testid="unretweet"]:not(' + _QUOTED_DESCENDANTS + ')')
         button = await self._wait_visible(repost)
@@ -1114,9 +1076,6 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
     async def post(self, text, media=None, community=None, media_manifest=None, quote_tweet_url=None):
         text = self._text(text)
         if community is not None:
-            # Audience UI does not expose a stable numeric community identity.
-            # Refuse to publish publicly when the requested audience cannot be
-            # independently proven. No heuristic community-name substitution.
             raise BrowserActionError("community_unverified")
         if quote_tweet_url is not None:
             composer, submission_route, target, author = await self._open_quote_composer(quote_tweet_url)
@@ -1146,8 +1105,6 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         button = await self._wait_visible(self._target_control(card, "reply"))
         await self._verify_action_target(card, target)
         await button.click()
-        # X can nest a visible reply dialog inside a hidden outer dialog.
-        # The modal submit control distinguishes it from the inline composer.
         composer = await self._visible_composer()
         reply_route = self.page.url
         validate_x_url(reply_route)

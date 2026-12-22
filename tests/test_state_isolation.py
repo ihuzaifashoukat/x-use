@@ -26,8 +26,6 @@ def test_isolation_fixture_prevents_relative_cookie_fallback_outside_home(
     (outside / "data").mkdir()
     outside_proxy_state = outside / "data" / "proxy_pools_state.json"
     outside_proxy_state.write_text('{"fixture": 9}', encoding="utf-8")
-    # Model modules imported before the fixture runs, with roots still bound
-    # to an outside checkout. Every outside file here is synthetic test data.
     monkeypatch.setattr(cookies, "PROJECT_ROOT", outside)
     monkeypatch.setattr(service, "PROJECT_ROOT", outside)
     monkeypatch.setattr(service, "APP_CONFIG_DIR", outside / "config")

@@ -24,7 +24,6 @@ def launcher(monkeypatch):
     monkeypatch.setattr(smoke.subprocess, 'run', taskkill)
     monkeypatch.setattr(smoke.subprocess, 'CREATE_NO_WINDOW', 0x08000000, raising=False)
     monkeypatch.setattr(smoke.os, 'killpg', killpg, raising=False)
-    # The simulated POSIX branch also needs its signal constant on Windows.
     monkeypatch.setattr(smoke.signal, 'SIGKILL', 9, raising=False)
     return process, popen, taskkill, killpg
 

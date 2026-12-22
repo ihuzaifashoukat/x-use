@@ -103,9 +103,6 @@ def _worker_isolated() -> dict:
 
 
 def _worker() -> dict:
-    # Isolate even import-time legacy ConfigLoader/logger initialization.
-    # Do this before importing any xuse module so a developer's accounts and
-    # settings are never loaded by this opt-in smoke test.
     with tempfile.TemporaryDirectory(prefix='xuse-selenium-state-', ignore_cleanup_errors=True) as tmp:
         os.environ['X_USE_HOME'] = tmp
         return _worker_isolated()
@@ -126,9 +123,6 @@ def _run_worker(cmd: list[str], timeout: int, *, platform: str | None = None) ->
             return {'status': 'failed', 'error_type': 'WorkerFailure', 'detail': stderr[-600:]}
     except subprocess.TimeoutExpired:
         result = {'status': 'unavailable', 'error_type': 'BoundedStartupOrSmokeTimeout', 'external_actions': 0}
-        # POSIX descendants inherit the worker's private session/process group.
-        # Its PID is the group ID because Popen used start_new_session=True.
-        # Neither branch enumerates or signals unrelated browser processes.
         try:
             if windows:
                 subprocess.run(
@@ -138,14 +132,12 @@ def _run_worker(cmd: list[str], timeout: int, *, platform: str | None = None) ->
             else:
                 os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
-            pass  # The owned process group already exited during cleanup.
+            pass
         except (OSError, subprocess.TimeoutExpired) as exc:
             result['cleanup_error'] = type(exc).__name__
         try:
             process.communicate(timeout=10)
         except subprocess.TimeoutExpired:
-            # A descendant that escaped the group can retain inherited pipes.
-            # Do not block forever or search for unrelated processes to kill.
             process.kill()
             for stream in (process.stdout, process.stderr):
                 if stream is not None:

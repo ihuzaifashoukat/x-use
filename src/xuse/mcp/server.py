@@ -162,9 +162,7 @@ def create_server(
     if not isinstance(mcp_cfg, dict):
         raise ValueError("mcp settings must be an object.")
     if draft_mode is None:
-        draft_mode = bool(mcp_cfg.get("draft_mode", True))  # default ON
-    # NB: explicit `is not None` — DraftStore defines __len__, so an empty
-    # store is falsy and `or` would silently discard an injected one.
+        draft_mode = bool(mcp_cfg.get("draft_mode", True))
     if session_pool is not None:
         pool = session_pool
     else:
@@ -209,9 +207,6 @@ def create_server(
     if queue_runner is not None:
         ctx.queue_runner = queue_runner
     else:
-        # Function-level import: queue_tools pulls in the tool layer, which
-        # pulls in the scraper stack; keeping it here mirrors tools.py's own
-        # deferred imports and avoids import cycles during server bring-up.
         from .queue_tools import build_executor
 
         ctx.queue_runner = QueueRunner(
@@ -233,12 +228,10 @@ def create_server(
             interval_seconds=queue_cfg.auto_drain.interval_seconds,
             max_actions_per_account=queue_cfg.auto_drain.max_actions_per_account,
         )
-    # Pass `version` explicitly: without it the handshake's serverInfo
-    # advertises an empty version instead of the x-use package version.
     server = MCPServer(SERVER_NAME, instructions=SERVER_INSTRUCTIONS, version=__version__,
                        lifespan=_lifespan)
     _tools.register_tools(server, ctx)
-    server.xuse_ctx = ctx  # reachable for shutdown hooks and tests
+    server.xuse_ctx = ctx
     if scheduler is not None:
         server.xuse_auto_drain = scheduler
     logger.info(
@@ -271,15 +264,11 @@ async def shutdown(server: MCPServer) -> None:
         except Exception as exc:
             logger.warning("Error while closing MCP session pool (%s); details omitted.", type(exc).__name__)
         finally:
-            # Anonymous proxy probes have a separate process owner. Keep that
-            # owner reachable and retry its cleanup during normal shutdown.
             from .proxy_tools import close_proxy_probe
             try:
                 if not await close_proxy_probe(ctx):
                     logger.warning("Proxy probe cleanup remains unconfirmed during shutdown.")
             except Exception:
-                # Driver errors can contain proxy userinfo. The retained owner
-                # remains available for a subsequent shutdown attempt.
                 logger.warning("Proxy probe cleanup failed during shutdown; details omitted.")
 
 
@@ -290,10 +279,8 @@ def main() -> None:
     with server_home_lock(PROJECT_ROOT):
         server = create_server()
         try:
-            server.run()  # stdio transport; blocks for the server lifecycle
+            server.run()
         finally:
-            # The lifespan closes browsers in their owning loop. This fallback
-            # covers setup failures and pools whose cleanup is loop independent.
             try:
                 asyncio.run(shutdown(server))
             except Exception:

@@ -33,7 +33,6 @@ async def prepare_media_paths(content: TweetContent, media_dir: str, browser_man
     """
     final_media_paths: List[str] = list(content.local_media_paths or [])
     if content.media_urls:
-        # Kick off parallel downloads (bounded by event loop/thread pool defaults)
         tasks = [
             download_media(str(url), media_dir, browser_manager)
             for url in content.media_urls

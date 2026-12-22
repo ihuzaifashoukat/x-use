@@ -42,7 +42,6 @@ def test_required_gate_waits_for_every_ci_job_even_after_failure():
     assert GATE_STEP["env"]["JOB_RESULTS"] == "${{ toJSON(needs) }}"
     assert not GATE.get("continue-on-error")
     assert not GATE_STEP.get("continue-on-error")
-    # Failed matrix entries must remain failures for the dependency aggregate.
     for name in REQUIRED_JOBS:
         job = WORKFLOW["jobs"][name]
         assert not job.get("continue-on-error"), name

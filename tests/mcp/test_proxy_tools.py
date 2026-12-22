@@ -78,7 +78,7 @@ async def test_remove_proxy_requires_confirm_and_reports_affected(mcp_server):
                                "confirm": True})
     assert removed["ok"] is True
     assert removed["pools"]["resi"]["size"] == 0
-    assert removed["affected_accounts"] == ["acc1"]  # assigned pool:resi
+    assert removed["affected_accounts"] == ["acc1"]
 
 
 @pytest.mark.asyncio
@@ -140,7 +140,7 @@ async def test_test_proxy_resolves_account_pool(mcp_server, monkeypatch):
     monkeypatch.setattr(proxy_mod, "BrowserManager", FakeBM)
     result = await call_tool(mcp_server, "test_proxy", {"account": "acc1"})
     assert result["ok"] is True
-    assert seen["proxy"] == "http://user:pass@1.2.3.4:8080"  # resolved from pool:resi
+    assert seen["proxy"] == "http://user:pass@1.2.3.4:8080"
     assert result["proxy"] == "http://***@1.2.3.4:8080"
 
 

@@ -12,7 +12,7 @@ import json
 import pytest
 from xuse.browser.cookies import normalize_cookies
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     accounts,
     assert_error_envelope,
     browser_factory,

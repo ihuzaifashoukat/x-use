@@ -21,7 +21,6 @@ def read_event_tail(path: Path, *, limit=20, max_bytes=MAX_EVENT_TAIL_BYTES):
         with path.open("rb") as stream:
             size = stream.seek(0, 2)
             start = max(0, size - max_bytes)
-            # Include the preceding byte to detect an exact newline boundary.
             stream.seek(max(0, start - 1))
             data = stream.read(max_bytes + 1)
     except FileNotFoundError:

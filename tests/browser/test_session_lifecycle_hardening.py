@@ -93,8 +93,6 @@ def lifecycle_pool(request, make_config_loader, tmp_path, monkeypatch):
 
 
 async def eventually(predicate):
-    # Short asyncio timers can be serviced early on a coarse Windows clock.
-    # Bound elapsed time, not a count that assumes every 5ms sleep really waits.
     deadline = time.monotonic() + 1.0
     while time.monotonic() < deadline:
         if predicate():
@@ -108,8 +106,6 @@ async def eventually(predicate):
 async def test_last_idle_context_reclaims_runtime_and_next_explicit_use_is_fresh(lifecycle_pool, monkeypatch, coarse_clock):
     pool, runtimes = lifecycle_pool
     if coarse_clock:
-        # Reproduce the 15.625ms event-loop clock used by older Windows Python
-        # versions, including their look-ahead when servicing short timers.
         loop = asyncio.get_running_loop()
         monkeypatch.setattr(loop, '_clock_resolution', 1 / 64)
         monkeypatch.setattr(loop, 'time', lambda: math.floor(time.monotonic() * 64) / 64)
@@ -200,8 +196,6 @@ async def test_unconfirmed_idle_runtime_cleanup_cannot_overwrite_owned_handles(l
         await pool.acquire("a")
         owner = pool.entry_for("a").owner_lock
         await pool.close("a")
-        # A stranded owner represents a previous failed close. Idle cleanup
-        # must apply the same process-proof rule as explicit shutdown.
         owner.acquire()
         pool._stranded_owners.add(owner)
 
@@ -243,8 +237,6 @@ async def test_runtime_retirement_rechecks_new_entries_inside_creation_lock(life
         async with pool._create_lock:
             task = asyncio.create_task(pool._retire_idle_runtime())
             await asyncio.sleep(0)
-            # Simulate a startup that completed before the retiring task won
-            # the lock; its stale idle decision must not close the new entry.
             fresh = await pool._cold_start("b")
             pool._entries["b"] = fresh
         await task
@@ -272,8 +264,6 @@ async def test_shutdown_drains_queued_idle_task_before_taking_its_creation_lock(
             async with pool._create_lock:
                 await pool._close_runtime()
 
-        # Delay the queued cleanup before it acquires the creation lock. A
-        # shutdown that gathers it while holding that lock deadlocks here.
         pool._retire_task = asyncio.create_task(delayed_idle_cleanup())
         closer = asyncio.create_task(pool.close_all())
         await asyncio.sleep(0)
@@ -402,7 +392,6 @@ def test_owner_lock_distinguishes_contention_from_storage_errors(tmp_path, monke
         owner.acquire()
     assert caught.value.reason == reason and owner._file is None
     assert "private" not in str(caught.value)
-    # Windows cannot remove an open file, so this also catches leaked streams.
     owner.path.unlink()
 
 
@@ -431,10 +420,10 @@ def test_empty_windows_job_is_not_exit_proof_until_pinned_handles_signal():
     live.clear()
     assert guard.exited()
     accounting["empty"] = False
-    assert not guard.exited()  # A later child still accounted for by the Job.
+    assert not guard.exited()
     accounting["empty"] = True
     guard.complete = False
-    assert not guard.exited()  # Unpinned pending identities are not exit proof.
+    assert not guard.exited()
 
 
 @pytest.mark.asyncio
@@ -460,8 +449,6 @@ async def test_process_drain_allows_slow_exit_but_keeps_a_finite_deadline(lifecy
     async def advance(delay):
         elapsed[0] += 1.0
 
-    # Replace only this module's clocks, not asyncio's event-loop clock or
-    # scheduling. A 100s non-exit is checked without actually waiting 100s.
     monkeypatch.setattr(sessions, "time", SimpleNamespace(monotonic=lambda: elapsed[0]))
     monkeypatch.setattr(sessions, "asyncio", SimpleNamespace(
         to_thread=asyncio.to_thread, sleep=advance))

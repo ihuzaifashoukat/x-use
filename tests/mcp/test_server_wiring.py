@@ -6,7 +6,7 @@ from xuse.mcp.server import create_server
 from xuse.mcp.sessions import SessionPool
 from xuse.queue import QueueConfig, QueueRunner, QueueStore
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     accounts,
     browser_factory,
     config_loader,
@@ -30,7 +30,6 @@ async def test_ctx_carries_queue_store_and_defaults(mcp_server, queue_store):
 
 @pytest.mark.asyncio
 async def test_default_runner_uses_injected_store(mcp_server, queue_store):
-    # helpers.mcp_server injects only the store; the server builds the runner.
     assert mcp_server.xuse_ctx.queue_runner.store is queue_store
 
 

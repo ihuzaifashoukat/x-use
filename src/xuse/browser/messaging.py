@@ -106,8 +106,6 @@ _EMPTY_CONVERSATION = re.compile(
     r"^(?:No messages(?: yet)?|Start a conversation|Send your first message)$", re.I
 )
 
-# The observed modern body contains authored text plus two timestamp layout
-# decorations. Select its authored subtree rather than trimming time strings.
 _MODERN_BODY_TEXT = r"""body => {
   const visible = node => !!node.getClientRects().length && !['hidden','collapse'].includes(getComputedStyle(node).visibility);
   const authored = [...body.querySelectorAll('span[dir="auto"].whitespace-pre-wrap')].filter(visible)
@@ -117,9 +115,6 @@ _MODERN_BODY_TEXT = r"""body => {
   return body.innerText;
 }"""
 
-# A read-only message window is captured in one DOM turn. Virtualized row
-# positions cannot shift between separate attribute/text driver round trips.
-# Send verification retains its existing independently tested snapshot path.
 _READ_MESSAGE_WINDOW = r"""(entries, args) => {
   const authoredText = __XUSE_BODY_TEXT__;
   const visible = node => !!node.getClientRects().length && !['hidden','collapse'].includes(getComputedStyle(node).visibility);
@@ -184,9 +179,6 @@ _READ_INBOX_ROWS = r"""(entries, args) => {
 }"""
 
 
-# Observe visible DOM changes only. No UI clicks, endpoint calls, or DOM writes
-# are injected. A trusted native Send click starts the observation; bare sent
-# rows never establish authorship, and failed transitions remain uncertain.
 _ARM_SEND_OBSERVER = r"""(scope, args) => {
   const authoredText = __XUSE_BODY_TEXT__;
   const visible = node => !!node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden';
@@ -226,8 +218,6 @@ _ARM_SEND_OBSERVER = r"""(scope, args) => {
     for (const record of records) {
       if (record.type!=='attributes' || record.attributeName!=='data-send-status') continue;
       const row = record.target.closest('[data-dm-message-row]');
-      // Preserve a proven UUID's post-click status transition while its body
-      // hydrates. Full visible identity/body checks still gate confirmation.
       const value = row && candidate(row);
       if (!value) continue;
       if (['pending','sending'].includes(record.oldValue)) state.pending.add(value);
@@ -247,16 +237,12 @@ _ARM_SEND_OBSERVER = r"""(scope, args) => {
     if (!event.isTrusted && !armedDomClick) return;
     const sends = controls(sendSelector), composers = controls(composerSelector);
     if (state.started || !scope.isConnected || sends.length !== 1 || composers.length !== 1 || !event.composedPath().includes(sends[0])) return;
-    // Exclude anything that appeared before the native click, even if it was
-    // rendered after the initial history snapshot.
     observer.takeRecords();
     for (const row of scope.querySelectorAll('[data-dm-message-row]')) {
       const value=id(row); if (value) old.add(value);
     }
     clickedSend = sends[0]; clickedComposer = composers[0]; state.started=true;
   };
-  // Scope delegation follows a remounted Send control but accepts only the
-  // exact unique visible control in this identified conversation's click path.
   scope.addEventListener('click',clicked,{capture:true});
   const observer = new MutationObserver(scan);
   observer.observe(scope,{subtree:true,childList:true,characterData:true,attributes:true,
@@ -1261,8 +1247,6 @@ class MessagingMixin:
                 ready_route = bool(await self._visible(self.page.locator(_INBOX)))
             except ValueError:
                 pass
-        # Reusing the live SPA keeps the owner's unlocked encryption state.
-        # A page.goto after unlock can replace its in-memory key/router state.
         if not ready_route:
             await self.navigate("https://x.com/i/chat")
         await self._wait_messaging_view()
@@ -1346,8 +1330,6 @@ class MessagingMixin:
                         and (await current[0].inner_text()).strip() == expected
                         and not await self._visible(self.page.locator(menu_selector)))
             await self._wait_inbox_condition(selected, check="inbox_menu_select_timeout", expected=expected)
-            # Confirm native selected state after the transition, rather than
-            # trusting the requested click or a caption alone.
             await (await self._one(self.page.locator(trigger_selector), check="inbox_dropdown_reopen_trigger")).click()
             menu = await self._wait_one(self.page.locator(menu_selector), check="inbox_dropdown_reopen_menu")
             item = await self._one(menu.locator(item_selector), check="inbox_dropdown_reopen_item", root=menu, expected=value)
@@ -1372,7 +1354,6 @@ class MessagingMixin:
             raise await self._dom_error("unsupported_dom", "request_info_dialog_multiple", dialog_count=len(dialogs))
         dialog = dialogs[0]
         await self._one(dialog.get_by_text("Message Requests", exact=True), check="request_info_dialog_title", root=dialog)
-        # Both apostrophe forms have been observed in the same informational sheet.
         await self._one(dialog.get_by_text(re.compile(
             "^" + re.escape(_REQUEST_INFO).replace("’", "['’]") + "$"
         ), exact=True), check="request_info_dialog_body", root=dialog)
@@ -1487,7 +1468,6 @@ class MessagingMixin:
             return results, snapshot["count"] > 200
         count = await locator.count()
         rows = [locator.nth(i) for i in range(min(count, 200)) if await locator.nth(i).is_visible()]
-        # Some versions expose ordinary links instead of a conversation testid.
         if not rows and folder == "inbox":
             locator = scope.locator(_CONVERSATION_LINKS)
             count = await locator.count()
@@ -1531,7 +1511,6 @@ class MessagingMixin:
         selected = [row for row in rows if inbox_filter == "all"
                     or row["unread"] is (inbox_filter == "unread")]
         if unread_first:
-            # Preserve DOM order within unread and all remaining states.
             selected.sort(key=lambda row: row["unread"] is not True)
         return {
             "conversations": selected[:limit], "count": min(len(selected), limit), "limit": limit,
@@ -1596,8 +1575,6 @@ class MessagingMixin:
             return roots[0]
         if len(roots) > 1:
             raise await self._dom_error("unsupported_dom", "conversation_scope_multiple_roots", root_count=len(roots))
-        # Legacy DmActivityViewport contains messages but excludes the composer.
-        # Its enclosing main is the common scope for both; ambiguity fails closed.
         root = await self._one(self.page.locator('main, [role="main"]'), check="conversation_scope_main")
         if not await self._visible(root.locator(f"{_ENTRIES}, {_COMPOSER}, {_HEADER}")):
             raise await self._dom_error("unsupported_dom", "conversation_scope_missing_elements", root=root)
@@ -1632,7 +1609,6 @@ class MessagingMixin:
                 "header": _HEADER, "entries": _ENTRIES, "text": _ENTRY_TEXT,
                 "request": _REQUEST_PROMPT,
             })
-        # Locator-only offline fixtures do not expose a browser DOM evaluator.
         headers = []
         for header in (await self._visible(scope.locator(_HEADER)))[:2]:
             links = await self._visible(header.locator('a[href]'))
@@ -1673,8 +1649,6 @@ class MessagingMixin:
                         for row in current["rows"])) or (
                             not current["rows"] and (current["empty"] or current["request"]))
                     changed = not previous or current != previous
-                    # Recheck after the awaited snapshot; the route can move
-                    # while the driver is reading the panel.
                     if header_ready and content_ready and changed and self.page.url.rstrip("/") == url:
                         return
                     last = {
@@ -1837,9 +1811,6 @@ class MessagingMixin:
             folder=link_folder,
         )
         if numeric_id:
-            # Numeric pairs appear in both UIs. Bind an ID returned by the
-            # inbox to its observed native route rather than translating it
-            # back to /messages and replacing the unlocked SPA document.
             if selected_url is not None:
                 url = selected_url
             elif matching_links:
@@ -1935,12 +1906,8 @@ class MessagingMixin:
             except ValueError:
                 previous_id = None
             if previous_id is not None and previous_id != conversation_id and previous is None:
-                # A selected but hidden/unmounted detail gives no baseline
-                # against which to reject its stale reappearance after click.
                 raise await self._dom_error("conversation_mismatch", "open_conversation_missing_previous_baseline", expected=url, expected_id=conversation_id, previous_id=previous_id)
             if previous_id == conversation_id:
-                # Accepted requests can keep their request route while the
-                # inbox offers the main route for the very same conversation.
                 pending = getattr(self, "_pending_conversation_transition", None)
                 previous = pending[1] if pending else None
             deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
@@ -1984,10 +1951,6 @@ class MessagingMixin:
             if modern_row:
                 message_id = await self._modern_row_id(entry)
                 if message_id:
-                    # The focus wrapper also contains the timestamp. Read only
-                    # the unique visible body tied to this verified row UUID.
-                    # A message can have another focus target for a preview.
-                    # Bind the unique authored body to this verified row UUID.
                     body = await self._one(entry.locator(
                         f'[data-dm-message-focus-target] [data-testid="message-text-{message_id}"]'
                     ), check="message_snapshot_modern_body", root=entry)
@@ -2033,7 +1996,6 @@ class MessagingMixin:
             if snapshot.get("error"):
                 raise await self._dom_error("unsupported_dom", "read_message_window_modern_body_error", root=scope)
             return snapshot["messages"], snapshot["dom_count"]
-        # The small locator-only seam used by offline unit fixtures.
         return await self._message_snapshot(scope, maximum=200), await locator.count()
 
     @_safe_dom_errors("read_failed")
@@ -2126,7 +2088,6 @@ class MessagingMixin:
                 "reply_state_source": "unknown"}
 
     async def _exact_handle(self, scope: Any, handle: str) -> bool:
-        # Restrict identity evidence to the conversation header or recipient row.
         if await self._visible(scope.get_by_text(re.compile(rf"^@{re.escape(handle)}$", re.I), exact=True)):
             return True
         links = await self._visible(scope.locator("a[href]"))
@@ -2141,9 +2102,6 @@ class MessagingMixin:
         header = await self._one(scope.locator(_HEADER), "recipient_unverified")
         handles: set[str] = set()
         for node in await self._visible(header.get_by_text(_VISIBLE_HANDLE, exact=True)):
-            # A bare @handle next to an inline More button can concatenate into
-            # a different valid handle in innerText. Never treat controls as
-            # participant identity; prefer discrete labels/profile links.
             if await node.locator('button, [role="button"]').count():
                 continue
             value = (await node.inner_text()).strip()
@@ -2160,8 +2118,6 @@ class MessagingMixin:
                 handles.add(handle)
         if not handles:
             raise BrowserActionError("recipient_unverified")
-        # A collapsed group header does not identify its hidden participants.
-        # Do not let a single visible member make such a group send eligible.
         text = await header.inner_text()
         counts = re.findall(r"\b([0-9]+)\s+(?:people|members|participants)\b", text, re.I)
         attr_count = await header.get_attribute("data-participant-count")
@@ -2188,8 +2144,6 @@ class MessagingMixin:
                 if result is False:
                     raise BrowserActionError("recipient_blocked")
             except Exception:
-                # Local policy errors can contain private lead data. Never
-                # expose their text, arguments, or exception chain to clients.
                 raise BrowserActionError("recipient_blocked") from None
 
     async def _wait_participants(self, scope: Any, expected_handle: str | None = None) -> set[str]:
@@ -2352,8 +2306,6 @@ class MessagingMixin:
             )
 
     async def _new_conversation(self, handle: str) -> Any:
-        # A native profile Message action may already have opened the exact
-        # chat. Keep that unlocked SPA selection instead of opening a new modal.
         try:
             conversation_url(self.page.url)
         except ValueError:
@@ -2405,7 +2357,6 @@ class MessagingMixin:
         header = await self._wait_one(scope.locator(_HEADER), check="new_conversation_header", root=scope, expected_handle=handle)
         if not await self._exact_handle(header, handle):
             raise BrowserActionError("recipient_mismatch")
-        # X must have assigned an allowlisted conversation route before sending.
         try:
             conversation_url(self.page.url)
         except ValueError:
@@ -2438,8 +2389,6 @@ class MessagingMixin:
         composer = await self._one(scope.locator(_COMPOSER), check="composer_input", root=scope)
         if not await composer.is_enabled():
             raise BrowserActionError("send_disabled")
-        # The observed modern UI shows a voice button while blank and mounts
-        # its Send button only after native typing.
         send = (
             None
             if await composer.get_attribute("data-testid") == "dm-composer-textarea"
@@ -2616,9 +2565,6 @@ class MessagingMixin:
                     current_participants = await self._participant_handles(scope, expected_handle)
                     if current_participants != participants:
                         raise BrowserActionError("recipient_mismatch")
-                # Recheck all local policy after the final awaited DOM inspection.
-                # The only subsequent DOM operation before confirmation is the
-                # single verified Send click.
                 before_write = getattr(self, "_before_write", None)
                 if before_write is not None:
                     result = before_write()
@@ -2781,9 +2727,6 @@ class MessagingMixin:
         labels = [f"Digit {index} of 4" for index in range(1, 5)]
         if len(by_label) != len(fields) or not set(by_label).issubset(labels):
             raise await self._dom_error("unsupported_dom", "passcode_segments_unexpected_labels", field_count=len(fields), unique_labels=len(by_label))
-        # The recovery route and prompt can mount before all four fields.
-        # Partial, correctly labelled fields are hydration, never permission
-        # to enter any digit. Unknown or duplicate labels still fail closed.
         if len(fields) != 4 or not self._on_passcode_recovery():
             return []
         return [by_label[label] for label in labels]
@@ -2831,9 +2774,6 @@ class MessagingMixin:
             if len(standard) > 1:
                 raise await self._dom_error("unsupported_dom", "unlock_multiple_pin_inputs", input_count=len(standard))
             if not gate_pending and await self._visible(self.page.locator(_INBOX)):
-                # The inbox shell remains mounted behind the recovery gate.
-                # Require rendered rows or an explicit empty state, and keep
-                # waiting if its PIN prompt appears during these DOM reads.
                 ready = (await self._visible(self.page.locator(f"{_CONVERSATION_ROWS}, {_CONVERSATION_LINKS}"))
                          or await self._visible(self.page.get_by_text(_EMPTY_INBOX, exact=True)))
                 if ready:
@@ -2851,9 +2791,6 @@ class MessagingMixin:
             if any([not await field.is_enabled() for field in fields]):
                 raise BrowserActionError("unlock_failed")
             if segmented:
-                # The observed gate submits automatically after the fourth
-                # input. Address each numbered field directly despite focus
-                # changes, and never click Forgot passcode or retry a PIN.
                 for index, digit in enumerate(pin):
                     try:
                         await self.check_blocked()
@@ -2879,8 +2816,6 @@ class MessagingMixin:
                     return {"success": True, "action": "unlock_messages", "status": "confirmed", "source": "browser_dom"}
                 if await self._visible(self.page.get_by_text(_PASSCODE_ERROR, exact=True)):
                     raise BrowserActionError("unlock_failed")
-                # Keep rate limits/login/challenges authoritative, allowing only
-                # the already known PIN gate while waiting for its dismissal.
                 try:
                     await self.check_blocked()
                 except BrowserBlocked as exc:
@@ -2892,8 +2827,6 @@ class MessagingMixin:
         except BrowserBlocked:
             raise
         except Exception:
-            # Playwright fill failures may include the supplied value in their
-            # call log. Suppress that exception chain at this secret boundary.
             raise BrowserActionError("unlock_failed") from None
         finally:
             for field in fields:

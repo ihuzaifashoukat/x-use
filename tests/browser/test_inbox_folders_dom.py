@@ -16,7 +16,6 @@ async def test_selected_native_conversation_keeps_sidebar_readable_without_reloa
     document = document.replace(transition, "if(value==='requests')" + transition)
     app.document("/i/chat/10-20", document)
     await app.page.goto("https://x.com/i/chat/10-20")
-    # Native filters can update the sidebar while retaining the selected chat.
     result = await app.adapter.get_inbox(inbox_filter=inbox_filter)
     assert result["count"] == expected_count
     assert app.page.url == "https://x.com/i/chat/10-20"

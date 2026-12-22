@@ -39,8 +39,6 @@ async def test_redirected_post_uses_visible_inner_composer_and_submits_once(app,
 
 
 async def test_native_nonvisible_outer_matches_live_visibility_and_breaks_first_role_wait(app):
-    # A zero-size outer dialog remains in the role query while its positioned
-    # inner dialog is visible. ClientRects length alone misses this distinction.
     body = nested_post(hidden_outer=False).replace(
         'id="outer"', 'id="outer" style="width:0;height:0"').replace(
         'id="composer"', 'id="composer" style="position:fixed;top:20px;left:20px;width:350px;min-height:150px"')

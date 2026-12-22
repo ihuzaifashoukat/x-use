@@ -72,8 +72,6 @@ _WINDOW = r"""(root, args) => {
       media.push({type:'video',url:video.poster || null,poster_url:video.poster || null});
     }
     const kind=card.getAttribute('data-testid')==='tweet' ? 'post' : 'notification';
-    // These exact leaf-span phrases were observed as notification action copy.
-    // Never classify a post, preview, quoted post, link, time or media caption.
     const phrases=new Set(['followed you','liked your post','liked your reply','liked 2 of your posts']);
     const actionCopies=kind==='notification' ? [...new Set([...card.querySelectorAll('span')]
       .filter(node=>own(node) && !node.children.length && !node.closest('a,time,[data-testid="tweetText"],[data-testid="tweetPhoto"],figcaption'))
@@ -187,8 +185,6 @@ class NotificationsMixin:
         try:
             await self.check_blocked()
         except BrowserBlocked as exc:
-            # The evidenced recovery route gates encrypted inbox reads. A
-            # notification read can leave it without clearing the policy pause.
             current = urlsplit(self.page.url)
             if (exc.reason != "pin_required" or current.scheme != "https"
                     or current.netloc != "x.com" or current.path != "/i/chat/pin/recovery"):

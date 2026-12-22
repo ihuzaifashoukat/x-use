@@ -92,8 +92,6 @@ class FixtureApp:
             '.message-body{white-space:pre-wrap}</style>' + body
         )
         if path == "/messages":
-            # Existing legacy fixture bodies remain available through the
-            # primary inbox route, matching X's current chat entry point.
             self.documents["/i/chat"] = self.documents[path]
 
     async def clicks(self):
@@ -315,8 +313,6 @@ async def test_native_observed_shadow_message_rows_exclude_header_date_and_recei
     message = result["messages"][0]
     assert message["text"] == "Visible body\nSecond line"
     assert message["pending_or_failed"] is pending
-    # A visible receipt alone cannot identify modern message authorship; this
-    # fixture intentionally has no outgoing/incoming identity evidence.
     assert message["direction"] == "unknown"
     assert message["message_id"] is None
 
@@ -445,7 +441,6 @@ def recipient_modal(*, wrong_header=False, duplicate=False):
     header = "@bob" if wrong_header else "@alice"
     duplicate_row = '<div data-testid="UserCell">@alice</div>' if duplicate else ""
     chat_js = json.dumps(conversation(header=header)).replace("</script>", r"<\/script>")
-    # The fixture's JavaScript implements local modal state, not adapter code.
     return f'''<main><div data-testid="DMInbox">Your inbox is empty</div>
       <button data-testid="NewDM_Button">New message</button><div id="modal"></div></main>
       <script>document.querySelector('[data-testid="NewDM_Button"]').onclick=()=>setTimeout(()=>{{
@@ -507,7 +502,6 @@ async def test_native_wrong_or_ambiguous_new_recipient_never_sends(app, wrong, d
 
 
 def pin_screen(*, valid=True, delay=False, disabled=False, challenge=False):
-    # Dummy fixture PIN only; real supplied credentials are never read by tests.
     input_html = '<input name="pin" type="password" inputmode="numeric" aria-label="PIN">'
     button = '<button id="unlock"' + (" disabled" if disabled else "") + '>Unlock</button>'
     contents = input_html + button

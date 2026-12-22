@@ -71,7 +71,6 @@ def test_suppression_survives_recreation_and_cannot_be_reset(store):
     assert store.upsert_lead("a", "ada", status="new").status == "opted_out"
     with pytest.raises(OutreachError, match="cannot remove"):
         store.update_lead_status("a", lead.lead_id, "qualified")
-    # Even recreating a deleted contact cannot remove account/handle suppression.
     with sqlite3.connect(store.path) as conn:
         conn.execute("DELETE FROM leads WHERE lead_id=?", (lead.lead_id,))
     recreated = OutreachStore(store.path).upsert_lead("a", "Ada", status="qualified")
@@ -139,7 +138,6 @@ def test_pending_and_delivered_reservations_survive_restart(store, tmp_path):
     original = store.prepare_campaign_messages("a", campaign.campaign_id, drafts)[0]
     reloaded = OutreachStore(store.path)
     assert reloaded.prepare_campaign_messages("a", campaign.campaign_id, DraftStore(path)) == []
-    # Missing JSONL must conservatively retain the pending reservation.
     assert reloaded.prepare_campaign_messages("a", campaign.campaign_id, DraftStore()) == []
     assert reloaded.validate_delivery("a", lead.lead_id, campaign.campaign_id).handle == "ada"
     reloaded.record_delivery("a", lead.lead_id, campaign.campaign_id, "delivered")
@@ -176,7 +174,6 @@ def test_opt_out_and_pause_block_already_prepared_delivery(store):
     store.opt_out_lead("a", lead.lead_id)
     with pytest.raises(OutreachError, match="opted out"):
         store.validate_delivery("a", lead.lead_id, campaign.campaign_id)
-    # A confirmed write racing with the local opt-out must never reset suppression.
     store.record_delivery("a", lead.lead_id, campaign.campaign_id, "delivered")
     assert store.get_lead("a", lead.lead_id).status == "opted_out"
 
@@ -208,7 +205,6 @@ def test_failed_uncertain_draft_remains_reserved_until_explicit_outcome(store):
     drafts.set_status(first.draft_id, "failed")
     assert store.prepare_campaign_messages("a", campaign.campaign_id, drafts) == []
     assert store.get_campaign_summary("a", campaign.campaign_id)["counts"]["pending"] == 1
-    # Only the executor's explicit, confirmed-not-sent outcome releases this reservation.
     store.record_delivery("a", lead.lead_id, campaign.campaign_id, "failed")
     assert len(store.prepare_campaign_messages("a", campaign.campaign_id, drafts)) == 1
 
@@ -220,7 +216,6 @@ def test_stale_outcome_cannot_change_replacement_draft_reservation(store, outcom
     first = store.prepare_campaign_messages("a", campaign.campaign_id, drafts)[0]
     store.record_delivery("a", lead.lead_id, campaign.campaign_id, "failed",
                           expected_draft_id=first.draft_id)
-    # Reconciliation is idempotent until a different draft owns the membership.
     store.record_delivery("a", lead.lead_id, campaign.campaign_id, "failed",
                           expected_draft_id=first.draft_id)
     drafts.set_status(first.draft_id, "rejected")

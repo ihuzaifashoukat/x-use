@@ -65,7 +65,7 @@ def owned_process_handles(driver_pid, owned_job):
     cutoff = wintypes.FILETIME()
     kernel.GetSystemTimeAsFileTime(ctypes.byref(cutoff))
     snapshot_time = (cutoff.dwHighDateTime << 32) | cutoff.dwLowDateTime
-    snapshot = kernel.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    snapshot = kernel.CreateToolhelp32Snapshot(2, 0)
     assert snapshot != ctypes.c_void_p(-1).value
     parents, executables = {}, {}
     item = ProcessEntry()
@@ -86,7 +86,7 @@ def owned_process_handles(driver_pid, owned_job):
         owned.update(children)
     pinned, rows = {}, {}
     for pid in owned:
-        handle = kernel.OpenProcess(0x00100000 | 0x0001 | 0x1000, False, pid)  # SYNCHRONIZE | TERMINATE | QUERY_LIMITED_INFORMATION
+        handle = kernel.OpenProcess(0x00100000 | 0x0001 | 0x1000, False, pid)
         if handle:
             times = [wintypes.FILETIME() for _ in range(4)]
             queried = kernel.GetProcessTimes(handle, *(ctypes.byref(value) for value in times))
@@ -99,7 +99,6 @@ def owned_process_handles(driver_pid, owned_job):
                              "live": kernel.WaitForSingleObject(handle, 0) == 258,
                              "in_owned_job": bool(member.value) if membership_known else False}
             else:
-                # A PID reused after the snapshot belongs to another process.
                 kernel.CloseHandle(handle)
     verified = verified_descendant_pids(rows, driver_pid)
     handles, identities = [], {}
@@ -108,8 +107,6 @@ def owned_process_handles(driver_pid, owned_job):
             handles.append(handle)
             identities[handle] = {"pid": pid, "parent_pid": parents.get(pid), "executable": executables.get(pid)}
         else:
-            # A stale PPID can point to a reused browser PID. Never let that
-            # unrelated process enter either assertions or fixture cleanup.
             kernel.CloseHandle(handle)
     if len(handles) <= 1:
         for handle in handles:
@@ -153,9 +150,6 @@ async def test_native_synthetic_cleanup_drains_owned_processes(driver, failure, 
         ])
         page = await context.new_page()
         await page.set_content("<p>Synthetic local process lifecycle</p>")
-        # Match production's narrow private-transport seam: capture the driver
-        # PID, then independently pin OS identities to verify public API and
-        # owned Job/process-handle cleanup without relying on PID reuse.
         process = _driver_process(pool._runtime)
         guard = pool._process_guard
         assert guard is not None and guard.job is not None
@@ -187,9 +181,6 @@ async def test_native_synthetic_cleanup_drains_owned_processes(driver, failure, 
             return result
 
         guard.exited = observed_exited
-        # Transient utility children may exit between the process snapshot
-        # and CDP role query. The test driver and main browser must be live;
-        # already-exited pinned children still count as successfully drained.
         assert any(identities[handle]["role"] == "driver" and kernel.WaitForSingleObject(handle, 0) == 258 for handle in handles)
         assert any(identities[handle]["role"] == "browser" and kernel.WaitForSingleObject(handle, 0) == 258 for handle in handles)
         record_property("owned_process_count", len(handles))
@@ -215,7 +206,7 @@ async def test_native_synthetic_cleanup_drains_owned_processes(driver, failure, 
         if failure in {"context_browser", "driver_exit"}:
             browser.close = fail_close
         if failure == "driver_exit":
-            process.terminate()  # Only the driver process this test launched.
+            process.terminate()
             await asyncio.wait_for(process.wait(), 5)
         started = time.monotonic()
         await pool.close_all()
@@ -242,7 +233,7 @@ async def test_native_synthetic_cleanup_drains_owned_processes(driver, failure, 
         if kernel:
             for handle in handles:
                 if kernel.WaitForSingleObject(handle, 0) == 258:
-                    kernel.TerminateProcess(handle, 1)  # Pinned test-owned identity only.
+                    kernel.TerminateProcess(handle, 1)
             deadline = time.monotonic() + 5
             while any(kernel.WaitForSingleObject(handle, 0) == 258 for handle in handles) and time.monotonic() < deadline:
                 await asyncio.sleep(0.02)
@@ -285,5 +276,5 @@ async def test_linux_pidfd_cleanup_excludes_foreign_same_executable(tmp_path):
             guard.close()
         for process in (owned, foreign):
             if process.returncode is None:
-                process.kill()  # Only asyncio subprocess identities created by this test.
+                process.kill()
             await process.wait()

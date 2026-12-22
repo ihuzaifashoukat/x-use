@@ -28,7 +28,7 @@ import xuse.mcp.actions as actions
 import xuse.mcp.executor as ex
 from xuse.mcp.executor import ToolError
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     FakeMetrics,
     accounts,
     assert_error_envelope,
@@ -85,10 +85,6 @@ def stubbed_ctx(mcp_server, monkeypatch, publisher_instances):
     return ctx
 
 
-# ---------------------------------------------------------------------------
-# Post dedup key: text + media + community
-# ---------------------------------------------------------------------------
-
 
 @pytest.mark.asyncio
 async def test_exec_post_marks_the_exact_dedup_key(stubbed_ctx, publisher_instances):
@@ -124,10 +120,6 @@ async def test_identical_post_is_still_rejected_as_duplicate(stubbed_ctx, publis
     await stubbed_ctx.session_pool.close_all()
 
 
-# ---------------------------------------------------------------------------
-# Write -> dedup -> metrics ordering; metrics can never fail a write
-# ---------------------------------------------------------------------------
-
 
 @pytest.mark.asyncio
 async def test_metrics_io_failure_does_not_fail_a_successful_write(
@@ -137,7 +129,6 @@ async def test_metrics_io_failure_does_not_fail_a_successful_write(
     result = await actions.exec_post(stubbed_ctx, "acc1", text="metrics explode")
 
     assert result["success"] is True
-    # Dedup was still marked — a retry is blocked even though metrics blew up.
     assert ex.is_processed(stubbed_ctx, expected_post_key("acc1", "metrics explode", None, None))
     await stubbed_ctx.session_pool.close_all()
 
@@ -158,7 +149,6 @@ async def test_metrics_io_failure_on_failed_write_still_reports_the_write_failur
     with pytest.raises(ToolError, match="Post failed"):
         await actions.exec_post(stubbed_ctx, "acc1", text="double explosion")
 
-    # A failed write must NOT be dedup-marked (retry stays possible, paced).
     assert not ex.is_processed(stubbed_ctx, expected_post_key("acc1", "double explosion", None, None))
     await stubbed_ctx.session_pool.close_all()
 
@@ -213,10 +203,6 @@ async def test_metrics_failure_does_not_fail_a_successful_like(stubbed_ctx, monk
     await stubbed_ctx.session_pool.close_all()
 
 
-# ---------------------------------------------------------------------------
-# mark_processed: a failed dedup persist is loud, not silent
-# ---------------------------------------------------------------------------
-
 
 def test_mark_processed_warns_when_the_save_fails(stubbed_ctx, caplog):
     file_handler = MagicMock(name="file_handler")
@@ -226,18 +212,12 @@ def test_mark_processed_warns_when_the_save_fails(stubbed_ctx, caplog):
     with caplog.at_level(logging.WARNING, logger="xuse.mcp.executor"):
         ex.mark_processed(stubbed_ctx, "like_acc1_123")
 
-    # Non-fatal: the in-memory set still tracks the key for this process...
     assert "like_acc1_123" in stubbed_ctx.processed_keys
-    # ...but the dropped persist is surfaced, not silently lost.
     assert any(
         record.levelno >= logging.WARNING and "like_acc1_123" in record.getMessage()
         for record in caplog.records
     )
 
-
-# ---------------------------------------------------------------------------
-# approve_draft crash-window self-heal
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -250,7 +230,6 @@ async def test_dedup_rejection_on_reapproval_marks_draft_executed_not_failed(
     draft = await call_tool(mcp_server, "post_tweet", {"account": "acc1", "text": "crash window"})
     assert draft["ok"] is True
 
-    # Simulate the pre-crash execution: the dedup key is already processed.
     stubbed_ctx.processed_keys.add(expected_post_key("acc1", "crash window", [], None))
 
     result = await call_tool(mcp_server, "approve_draft", {"draft_id": draft["draft_id"]})
@@ -258,7 +237,6 @@ async def test_dedup_rejection_on_reapproval_marks_draft_executed_not_failed(
     error = assert_error_envelope(result, "dedup")
     assert error["type"] == "ToolError"
     assert stubbed_ctx.draft_store.get(draft["draft_id"]).status == "executed"
-    # Nothing executed a second time.
     assert publisher_instances == []
 
 
@@ -284,10 +262,6 @@ async def test_genuine_execution_failure_still_marks_draft_failed(
     assert stubbed_ctx.draft_store.get(draft["draft_id"]).status == "failed"
     await stubbed_ctx.session_pool.close_all()
 
-
-# ---------------------------------------------------------------------------
-# get_metrics summary shape guard
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

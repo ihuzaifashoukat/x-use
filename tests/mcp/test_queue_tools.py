@@ -4,7 +4,7 @@ import pytest
 from xuse.mcp.server import create_server
 from xuse.queue import QueueConfig, QueueRunner, QueueStore
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     accounts,
     assert_error_envelope,
     browser_factory,
@@ -73,7 +73,7 @@ def queue_server(config_loader, session_pool, draft_store, queue_store, queue_ru
     server = create_server(config_loader=config_loader, session_pool=session_pool,
                            draft_store=draft_store, queue_store=queue_store,
                            queue_runner=queue_runner)
-    server.xuse_ctx.processed_keys = set()  # hermetic dedup store
+    server.xuse_ctx.processed_keys = set()
     return server
 
 

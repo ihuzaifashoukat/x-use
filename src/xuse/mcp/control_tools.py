@@ -134,8 +134,6 @@ def register_control_tools(server, ctx):
         """Draft one inbox action: accept a request, mute/unmute notifications, or delete a conversation from your inbox. Delete cannot be undone locally and does not promise deletion for recipients. Always requires approval; only verified visible controls are supported."""
         from xuse.browser.messaging import conversation_url
         url, identifier = conversation_url(conversation_id)
-        # Preserve a numeric ID so the browser can bind it to the observed
-        # native chat route, without navigating through the legacy /messages UI.
         reference = identifier if conversation_id == identifier else url
         return prepare(account, 'manage_conversation', {'conversation_id': reference, 'operation': operation},
                        f'{operation} conversation {reference} from {account}')

@@ -41,15 +41,11 @@ def isolate_mcp_state(tmp_path, monkeypatch):
     monkeypatch.setattr(config_loader, "CONFIG_DIR", config)
     monkeypatch.setattr(config_loader, "DEFAULT_SETTINGS_FILE", config / "settings.json")
     monkeypatch.setattr(config_loader, "DEFAULT_ACCOUNTS_FILE", config / "accounts.json")
-    # Python binds default arguments when the class is defined, independently
-    # of the constants above. Default ConfigLoader() must also stay isolated.
     monkeypatch.setattr(ConfigLoader.__init__, "__defaults__",
                         (config / "settings.json", config / "accounts.json"))
     for name, module in tuple(sys.modules.items()):
         if (name.startswith(("xuse.mcp.", "xuse.core.browser_manager."))
                 or name in ("xuse.browser.cookies", "xuse.utils.proxy_manager")) and module is not None:
-            # Cookie loaders keep their own imported root aliases. A missing
-            # relative fixture cookie must never fall back to checkout files.
             for attribute in ("PROJECT_ROOT", "CONFIG_PROJECT_ROOT"):
                 if hasattr(module, attribute):
                     monkeypatch.setattr(module, attribute, home)

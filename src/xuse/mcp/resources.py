@@ -20,8 +20,6 @@ from .executor import Ctx
 
 logger = logging.getLogger(__name__)
 
-# Account ids arrive from a URI template and are matched against config; keep
-# the same charset rule the tools use so a crafted URI cannot smuggle a path.
 _SAFE_ACCOUNT_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 JSON_MIME = "application/json"
@@ -94,8 +92,6 @@ def register_resources(server, ctx: Ctx) -> None:
         raw = _find(ctx, account_id)
         persona = raw.get("persona")
         if not persona:
-            # Returning prose rather than raising: "no persona yet" is a normal
-            # state for a fresh account, and the remedy is more useful than an error.
             return (
                 f"# {account_id}\n\nNo persona is set for this account.\n\n"
                 "Set one with `update_account(account, persona=...)`: voice, topics, "

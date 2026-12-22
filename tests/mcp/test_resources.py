@@ -61,7 +61,7 @@ async def test_account_resource_masks_secrets(make_config_loader, drafts_path, q
     assert "SECRET_COOKIE_VALUE" not in body
     assert "hunter2" not in body
     assert "supersecret" not in body
-    assert "proxy.example" in body  # host survives; only userinfo is masked
+    assert "proxy.example" in body
 
     roster = await read(server, "xuse://accounts")
     for secret in ("SECRET_COOKIE_VALUE", "hunter2", "supersecret"):
@@ -82,8 +82,6 @@ async def test_persona_resource_returns_markdown_and_guides_when_unset(
                            queue_store=queue_store)
 
     assert "Terse engineer" in await read(server, "xuse://accounts/withp/persona")
-    # An unset persona is a normal state for a new account, so it explains the
-    # remedy instead of erroring.
     unset = await read(server, "xuse://accounts/nop/persona")
     assert "No persona is set" in unset
     assert "update_account" in unset
@@ -115,7 +113,6 @@ async def test_bad_account_uris_error_without_killing_the_server(mcp_server, uri
     expected_tools = {tool.name for tool in await mcp_server.list_tools()}
     with pytest.raises(Exception):
         await read(mcp_server, uri)
-    # The contract that matters: the server keeps serving afterwards.
     assert {tool.name for tool in await mcp_server.list_tools()} == expected_tools
     assert json.loads(await read(mcp_server, "xuse://accounts"))["count"] == 2
 

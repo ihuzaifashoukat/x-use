@@ -201,7 +201,6 @@ def test_recovery_workflow_requires_full_ci_and_publishes_only_guarded_source():
     assert publish["with"]["skip-existing"] is False
     assert WORKFLOW["concurrency"] == {"group": "${{ github.workflow }}-publication", "cancel-in-progress": False}
     assert "GITHUB_REF_NAME" not in (ROOT / ".github/workflows/publish.yml").read_text()
-    # YAML 1.1 parses the unquoted GitHub Actions `on` key as True.
     triggers = WORKFLOW.get("on", WORKFLOW.get(True))
     assert triggers["release"]["types"] == ["published"]
     assert triggers["workflow_dispatch"]["inputs"]["release_tag"]["required"] is True

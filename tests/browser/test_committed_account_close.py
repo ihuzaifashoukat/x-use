@@ -84,8 +84,6 @@ async def test_committed_close_publishes_barrier_before_cleanup_task_runs(commit
     await old.lock.acquire()
     owns_action_lock = True
     caller = asyncio.create_task(pool.close_after_config_change("a"))
-    # This acquisition is queued before the close's inner cleanup task exists.
-    # Generation invalidation alone would let it return the old warm entry.
     arrival = asyncio.create_task(pool.acquire("a"))
     try:
         await asyncio.sleep(0)
@@ -143,7 +141,6 @@ async def test_shutdown_drains_retained_close_without_waiting_for_active_action(
     await old.lock.acquire()
     try:
         caller, retained = await begin_committed_close(pool)
-        # Let the retained close park on the action before shutdown forces it.
         await asyncio.sleep(0)
         caller.cancel()
         await asyncio.gather(caller, return_exceptions=True)
@@ -208,8 +205,6 @@ async def test_cancelled_shutdown_keeps_committed_startup_cleanup_owned(committe
     caller = shutdown = None
     try:
         await asyncio.wait_for(entered.wait(), 5)
-        # Remove the unrelated timer wait so shutdown's first suspension is
-        # its owned cleanup wait (the only resource is the pending startup).
         reaper, pool._reaper_task = pool._reaper_task, None
         if reaper is not None:
             reaper.cancel()

@@ -38,21 +38,16 @@ conversation deletion and post editing.
 
 from mcp.types import ToolAnnotations
 
-# Reads that never leave the machine: config, drafts, queue, metrics, run state.
 READ_ONLY_LOCAL = ToolAnnotations(
     readOnlyHint=True,
     openWorldHint=False,
 )
 
-# Reads that scrape x.com through the browser. Still no state change, but the
-# answer depends on the network and on whoever posted since the last call.
 READ_ONLY_FROM_X = ToolAnnotations(
     readOnlyHint=True,
     openWorldHint=True,
 )
 
-# Adds to local state (a draft, a queue entry, a new account or proxy pool).
-# Nothing on X moves. Calling twice creates a second record.
 LOCAL_WRITE = ToolAnnotations(
     readOnlyHint=False,
     destructiveHint=False,
@@ -60,8 +55,6 @@ LOCAL_WRITE = ToolAnnotations(
     openWorldHint=False,
 )
 
-# Local state change that settles into one end state: flipping a flag, patching
-# fields, marking something rejected or cancelled. Repeat calls are no-ops.
 LOCAL_WRITE_IDEMPOTENT = ToolAnnotations(
     readOnlyHint=False,
     destructiveHint=False,
@@ -69,8 +62,6 @@ LOCAL_WRITE_IDEMPOTENT = ToolAnnotations(
     openWorldHint=False,
 )
 
-# Removes local configuration. Idempotent because the end state is "gone", and
-# these are the tools that genuinely warrant a confirmation prompt.
 LOCAL_DESTRUCTIVE = ToolAnnotations(
     readOnlyHint=False,
     destructiveHint=True,
@@ -78,8 +69,6 @@ LOCAL_DESTRUCTIVE = ToolAnnotations(
     openWorldHint=False,
 )
 
-# Reaches x.com and changes something there: posts, replies, likes, retweets.
-# Every tool carrying this either is an approval gate or bypasses draft mode.
 PUBLISHES_TO_X = ToolAnnotations(
     readOnlyHint=False,
     destructiveHint=False,
@@ -87,8 +76,6 @@ PUBLISHES_TO_X = ToolAnnotations(
     openWorldHint=True,
 )
 
-# Calls the configured LLM and stages the result locally. Open-world because the
-# text comes from a model over the network, but nothing is published.
 STAGES_GENERATED_DRAFT = ToolAnnotations(
     readOnlyHint=False,
     destructiveHint=False,

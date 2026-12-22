@@ -17,7 +17,6 @@ def _store(ctx: Ctx) -> OutreachStore:
 
 
 def _call(method, *args, **kwargs):
-    # Expected validation failures bypass guard's unexpected-exception logger.
     try:
         return method(*args, **kwargs)
     except OutreachError as exc:

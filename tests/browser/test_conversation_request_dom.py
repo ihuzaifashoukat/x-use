@@ -342,14 +342,11 @@ async def test_accept_request_moves_chat_to_main_inbox_and_allows_send_by_id(app
     assert accepted["evidence"]["observed"] == "writable_composer"
     assert await app.page.locator("html").get_attribute("data-accept-clicks") == "1"
 
-    # After accepting, 10-50 has left the requests folder and lives in main inbox.
     requests_after = await app.adapter.get_inbox(folder="requests")
     assert [row["conversation_id"] for row in requests_after["conversations"]] == ["10-51"]
     inbox_after = await app.adapter.get_inbox(folder="inbox")
     assert "10-50" in [row["conversation_id"] for row in inbox_after["conversations"]]
 
-    # Even starting from the requests folder, send_message("10-50", ...) finds
-    # the accepted conversation in the main inbox and sends cleanly without reload.
     await app.adapter.get_inbox(folder="requests")
     sent = await app.adapter.send_message("10-50", "Thanks for reaching out")
     assert sent["success"] is True

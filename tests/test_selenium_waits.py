@@ -33,7 +33,6 @@ class ImmediateWait:
         ImmediateWait.calls.append(timeout)
 
     def until(self, condition, message=""):
-        # Mirror WebDriverWait's default ignored-exceptions behavior.
         try:
             r = condition(self.ctx)
         except NoSuchElementException:
@@ -59,15 +58,12 @@ LOCS = [("xpath", f"//b{i}") for i in range(5)]
 
 
 def test_five_failing_locators_cost_one_timeout_not_five(monkeypatch):
-    # The first locator's wait consumes the whole 10s budget; the remaining
-    # four locators must be skipped (old behavior: five 10s waits = 50s).
     result, calls = run_wait(monkeypatch, waits.wait_for_any_present, [0, 0, 10, 10, 10], LOCS, timeout=10)
     assert result is None
     assert calls == [10]
 
 
 def test_each_locator_gets_only_the_remaining_time(monkeypatch):
-    # 4s elapse during the first wait, then 5s, then the deadline is blown.
     result, calls = run_wait(monkeypatch, waits.wait_for_any_present, [0, 0, 4, 9, 10], LOCS, timeout=10)
     assert result is None
     assert calls == [10, 6, 1]

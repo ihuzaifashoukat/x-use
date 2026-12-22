@@ -135,9 +135,6 @@ def register_support_tools(server, ctx: Ctx) -> None:
                 run = store.validate_draft(run_id, draft)
                 if run["state"] == "complete":
                     raise ToolError("A completed thread cannot be rejected.")
-                # A blocked pending draft can retain prior authorization.
-                # Revoke it durably under the same lock used by continuation;
-                # an active run must finish before rejection can be accepted.
                 store.cancel(run_id)
                 ctx.draft_store.set_status(draft_id, "rejected")
         else:
@@ -170,7 +167,7 @@ def register_support_tools(server, ctx: Ctx) -> None:
         enforcement or establish live authentication. Never starts a browser. A config that fails
         validation is REPORTED (config.valid=false with the error), not
         raised, surfacing that is the point of a health check."""
-        raw = ctx.session_pool.find_account_dict(account)  # SessionError if unknown
+        raw = ctx.session_pool.find_account_dict(account)
         account_id = raw.get("account_id", account)
         if not _SAFE_ACCOUNT_ID.fullmatch(account_id):
             raise ToolError(f"Invalid account id: {account_id!r}")
@@ -180,10 +177,7 @@ def register_support_tools(server, ctx: Ctx) -> None:
             config_info["valid"] = True
         except Exception:
             config_info["valid"] = False
-            # Validation errors may quote malformed inline cookie values.
             config_info["error"] = "Account configuration failed validation. Check its field types."
-        # Surface corrupt-on-disk config (the loader boots empty on parse
-        # failure and records the reason on these attributes).
         for attr, key in (("accounts_error", "loader_error"),
                           ("settings_error", "settings_error")):
             loader_error = getattr(ctx.config_loader, attr, None)
@@ -200,8 +194,6 @@ def register_support_tools(server, ctx: Ctx) -> None:
                             "validation": "async_cookie_import",
                             "live_authentication_checked": False}
             try:
-                # Use identical source precedence, relative paths and strict
-                # validation as startup. Never return cookie data or paths.
                 await asyncio.to_thread(load_account_cookies, raw, ctx.config_loader)
             except SessionError as error:
                 cookies_info["problems"] = [error.reason]
@@ -235,8 +227,6 @@ def register_support_tools(server, ctx: Ctx) -> None:
                 summary = await asyncio.to_thread(read_json, summary_path)
                 if not isinstance(summary, dict):
                     raise ValueError("Metrics must be an object.")
-                # Metrics summaries are not an event-log export. Preserve the
-                # public counters/timestamps, never arbitrary stored bodies.
                 from datetime import datetime
                 public_summary = {"account_id": account_id, "counters": {}}
                 known_counters = {"posts", "replies", "retweets", "quote_tweets", "likes", "errors",
@@ -287,14 +277,11 @@ def register_support_tools(server, ctx: Ctx) -> None:
                 proxy_info["valid"] = False
             else:
                 proxy_info.update(valid=True, configured=resolved is not None)
-                del resolved  # Never include proxy endpoints or credentials in diagnostics.
+                del resolved
         else:
             from xuse.utils.proxy_manager import ProxyManager
             from xuse.core.browser_manager.options import validate_legacy_proxy
             try:
-                # Preview validates every pool candidate without selecting a
-                # route or advancing a round-robin cursor. The capability
-                # check matches browser startup and does not create options.
                 routes = ProxyManager(ctx.config_loader).preview_routes(raw.get("proxy"))
                 browser_type = str(ctx.config_loader.get_setting("browser_settings.type", "firefox")).lower()
                 driver_options = ctx.config_loader.get_setting("browser_settings.driver_options", [])
@@ -315,7 +302,6 @@ def register_support_tools(server, ctx: Ctx) -> None:
                 policy_info = {name: getattr(ctx.safety_store, name, None)
                                for name in ("read_interval", "write_interval", "per_minute")}
             except Exception:
-                # Ledger failures are unknown evidence, never a healthy zero.
                 safety_info = None
         health = score_account_health(config=config_info, cookies=cookies_info,
             proxy=proxy_info, session=session_info, safety=safety_info,

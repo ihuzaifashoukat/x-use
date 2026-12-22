@@ -54,7 +54,6 @@ def _find_community_by_id(container, community_id) -> Optional[object]:
 def _find_audience_container(driver):
     """Return the audience container element and a best-effort scrollable node."""
     try:
-        # Try HoverCard first (more common in this context)
         hovercard = WebDriverWait(driver, 6).until(
             EC.presence_of_element_located((By.XPATH, "//div[@data-testid='HoverCard']"))
         )
@@ -92,9 +91,8 @@ def _click_element_safely(driver, element) -> bool:
         driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
         time.sleep(0.3)
 
-        # Use locator from element for clickable wait
         WebDriverWait(driver, 5).until(
-            EC.element_to_be_clickable((By.XPATH, "."))  # fallback to checking element itself
+            EC.element_to_be_clickable((By.XPATH, "."))
         )
 
         element.click()
@@ -111,7 +109,6 @@ def _click_element_safely(driver, element) -> bool:
     except Exception as e:
         logger.debug(f"Normal click failed: {e}")
 
-    # Fallback to ActionChains
     try:
         from selenium.webdriver.common.action_chains import ActionChains
         ActionChains(driver).move_to_element(element).pause(0.2).click().perform()
@@ -148,7 +145,6 @@ def _find_community_by_name(container, name: str):
     best_partial_len = None
     for item in items:
         try:
-            # Look inside for visible text spans
             text_spans = item.find_elements(By.XPATH, ".//span[normalize-space(text())]")
             for span in text_spans:
                 span_text = span.text.strip().lower()
@@ -157,7 +153,7 @@ def _find_community_by_name(container, name: str):
                 logger.debug(f"Checking: {span_text}")
                 if name_lower == span_text:
                     logger.info(f"Matched community (exact): {span_text}")
-                    return item  # return whole menuitem, not span
+                    return item
                 if name_lower in span_text:
                     if best_partial is None or len(span_text) < best_partial_len:
                         best_partial = item
@@ -197,7 +193,6 @@ def select_community_if_configured(driver, account_config: AccountConfig) -> boo
     target_desc = f"id '{community_id}'" if community_id else f"name '{community_name}'"
     logger.info(f"Attempting to switch audience to community: {target_desc}")
     
-    # Wait for any overlays to disappear
     try:
         WebDriverWait(driver, 3).until(
             EC.invisibility_of_element_located((By.CSS_SELECTOR, "[data-testid='twc-cc-mask']"))
@@ -205,7 +200,6 @@ def select_community_if_configured(driver, account_config: AccountConfig) -> boo
     except TimeoutException:
         pass
 
-    # Find the search context (layers or global)
     search_context = driver
     try:
         layers = WebDriverWait(driver, 3).until(
@@ -216,7 +210,6 @@ def select_community_if_configured(driver, account_config: AccountConfig) -> boo
     except TimeoutException:
         logger.debug("Using driver as global search context")
 
-    # Find and click the audience button
     audience_button = wait_for_any_clickable(
         search_context,
         [
@@ -224,7 +217,7 @@ def select_community_if_configured(driver, account_config: AccountConfig) -> boo
             (By.XPATH, "//button[@aria-label='Choose audience']"),
             (By.XPATH, ".//button[contains(@aria-label, 'audience')]"),
             (By.XPATH, "//button[contains(@aria-label, 'audience')]"),
-            (By.XPATH, ".//button[contains(text(), 'Everyone')]"),  # Additional fallback
+            (By.XPATH, ".//button[contains(text(), 'Everyone')]"),
         ],
         timeout=10,
     )
@@ -233,15 +226,13 @@ def select_community_if_configured(driver, account_config: AccountConfig) -> boo
         logger.error("Audience button not found with any strategy")
         return False
 
-    # Click the audience button
     if not _click_element_safely(driver, audience_button):
         logger.error("Failed to click audience button")
         return False
     
     logger.debug("Successfully clicked audience button")
-    time.sleep(2)  # Wait for menu to appear
+    time.sleep(2)
 
-    # Find the audience container
     audience_container, scrollable = _find_audience_container(driver)
     if not audience_container:
         logger.error("Audience container not found after clicking button")
@@ -249,17 +240,14 @@ def select_community_if_configured(driver, account_config: AccountConfig) -> boo
 
     logger.debug("Found audience container, starting community search")
 
-    # Search for the community with scrolling
     selected = False
-    max_attempts = 15  # Increased attempts for better coverage
+    max_attempts = 15
     previous_items_count = 0
     no_change_count = 0
     
     for attempt in range(max_attempts):
         logger.debug(f"Search attempt {attempt + 1}/{max_attempts}")
 
-        # Look for the community in currently visible items: id first (it is
-        # unambiguous), then fall back to name matching.
         community_element = None
         if community_id:
             community_element = _find_community_by_id(audience_container, community_id)
@@ -276,7 +264,6 @@ def select_community_if_configured(driver, account_config: AccountConfig) -> boo
             else:
                 logger.warning(f"Found community ({target_desc}) but failed to click")
         
-        # Count current items to detect if scrolling is working
         try:
             current_items = len(audience_container.find_elements(
                 By.XPATH, ".//div[@role='menuitem']"
@@ -294,8 +281,7 @@ def select_community_if_configured(driver, account_config: AccountConfig) -> boo
         except Exception:
             pass
         
-        # Scroll to load more communities
-        if attempt < max_attempts - 1:  # Don't scroll on last attempt
+        if attempt < max_attempts - 1:
             logger.debug("Scrolling to load more communities...")
             if not _scroll_virtualized_list(driver, audience_container):
                 logger.warning("Scrolling failed, trying a few more attempts without scroll")
@@ -303,7 +289,6 @@ def select_community_if_configured(driver, account_config: AccountConfig) -> boo
     if not selected:
         logger.error(f"Failed to find and select community: {target_desc}")
         
-        # Log all visible communities for debugging
         try:
             visible_communities = []
             menu_items = audience_container.find_elements(By.XPATH, ".//div[@role='menuitem']")
@@ -322,14 +307,12 @@ def select_community_if_configured(driver, account_config: AccountConfig) -> boo
         except Exception:
             pass
         
-        # Close the menu
         try:
             driver.find_element(By.TAG_NAME, "body").send_keys(Keys.ESCAPE)
         except Exception:
             pass
         return False
 
-    # Wait for the audience container to close (indicating successful selection)
     try:
         logger.debug("Waiting for audience container to close...")
         WebDriverWait(driver, 8).until(EC.staleness_of(audience_container))
@@ -338,9 +321,8 @@ def select_community_if_configured(driver, account_config: AccountConfig) -> boo
         logger.warning("Container didn't close as expected, but selection may have succeeded")
         time.sleep(2)
 
-    # Optional verification: check if audience button text updated
     try:
-        time.sleep(1)  # Allow UI to update
+        time.sleep(1)
         updated_button = driver.find_element(By.XPATH, "//button[contains(@aria-label, 'audience')]")
         button_text = updated_button.text or ""
 

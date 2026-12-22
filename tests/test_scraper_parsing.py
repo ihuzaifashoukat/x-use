@@ -78,10 +78,10 @@ def full_card_mapping():
         ),
         q(S.X_MEDIA_IMAGE_XPATH): [
             FakeElement(attrs={"src": "https://pbs.twimg.com/media/a.jpg"}),
-            FakeElement(attrs={"src": "https://pbs.twimg.com/media/a.jpg"}),  # duplicate -> deduped
+            FakeElement(attrs={"src": "https://pbs.twimg.com/media/a.jpg"}),
         ],
         q(S.X_MEDIA_VIDEO_XPATH): [
-            FakeElement(attrs={"poster": "https://pbs.twimg.com/media/b.jpg"}),  # video: poster fallback
+            FakeElement(attrs={"poster": "https://pbs.twimg.com/media/b.jpg"}),
         ],
         q(S.X_VERIFIED_ICON_SVG): FakeElement(),
     }
@@ -109,7 +109,6 @@ class TestParseIntFromText:
             ("", 0),
             (None, 0),
             ("abc", 0),
-            # Lowercase suffixes and thousands separators parse fine.
             ("3k", 3000),
             ("2.5m", 2_500_000),
             ("1,234", 1234),
@@ -125,7 +124,7 @@ class TestParseTweetCard:
         tweet = parse_tweet_card(FakeElement(mapping=full_card_mapping()), logger)
 
         assert tweet is not None
-        assert tweet.tweet_id == "1234567890"  # query string stripped
+        assert tweet.tweet_id == "1234567890"
         assert "/status/1234567890" in str(tweet.tweet_url)
         assert tweet.user_name == "Jane Doe"
         assert tweet.user_handle == "@janedoe"
@@ -196,7 +195,6 @@ class TestParseTweetCard:
         assert parse_tweet_card(FakeElement(mapping=mapping), logger) is None
 
     def test_status_link_without_status_path_returns_none(self):
-        # tweet_id stays None -> ScrapedTweet validation fails -> parser skips the card.
         mapping = minimal_card_mapping()
         mapping[q(S.X_STATUS_LINK_XPATH)] = FakeElement(attrs={"href": "https://x.com/janedoe"})
         assert parse_tweet_card(FakeElement(mapping=mapping), logger) is None
@@ -217,7 +215,7 @@ class TestParseTweetCard:
         tweet = parse_tweet_card(FakeElement(mapping=mapping), logger)
         assert tweet is not None
         assert tweet.like_count == 0
-        assert tweet.reply_count == 1500  # other counts unaffected
+        assert tweet.reply_count == 1500
 
     def test_missing_time_element_leaves_created_at_none(self):
         mapping = full_card_mapping()
@@ -253,7 +251,7 @@ class TestMediaExtraction:
             ("video", "https://pbs.twimg.com/media/vid.jpg"),
         ]
         assert tweet.media[0].alt_text == "a chart"
-        assert tweet.media[1].alt_text is None  # empty alt -> None
+        assert tweet.media[1].alt_text is None
         assert tweet.media[2].alt_text is None
 
     def test_media_urls_deduped_by_url(self):

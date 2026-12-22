@@ -46,9 +46,7 @@ async def test_native_remounted_send_before_click_still_binds_exact_trusted_cont
         nonlocal inspections
         result = await original(scope, expected_handle)
         inspections += 1
-        if inspections == 5:  # The header check immediately after arming.
-            # DOM event dispatch crosses driver worlds; do not depend on a
-            # fixture window global being shared by Patchright's evaluator.
+        if inspections == 5:
             await app.page.locator('[data-testid="dm-composer-send-button"]').evaluate("old=>{const fresh=old.cloneNode(true);fresh.addEventListener('click',()=>old.click());old.replaceWith(fresh);}")
         return result
     app.adapter._participant_handles = inspect

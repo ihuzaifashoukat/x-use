@@ -37,27 +37,25 @@ def test_root_skill_is_the_setup_skill():
     flat = " ".join(text.split())
 
     for required in (
-        "pip install x-use-mcp",       # install
-        "x-use doctor",                # verify
-        "x-use skills install",        # workflow skills
-        "claude mcp add",              # Claude Code registration
-        "--scope user",                # user-level MCP registration
-        "--env X_USE_HOME=",           # stable configuration/state location
-        "/absolute/path/to/x-use/.venv/bin/x-use mcp",  # executable path
-        '"env": {"X_USE_HOME": "/absolute/path/to/x-use-data"}',  # JSON clients
-        "[mcp_servers.x-use.env]",     # Codex server environment
-        '"command": "/absolute/path/to/x-use/.venv/bin/x-use"',  # JSON-client executable path
-        "[mcp_servers.x-use]",         # Codex registration
-        "add_account(",                # first account
-        "update_account(",            # keywords, handles, persona
-        "get_account_health(",         # verification
-        "approve_draft",               # the gate
+        "pip install x-use-mcp",
+        "x-use doctor",
+        "x-use skills install",
+        "claude mcp add",
+        "--scope user",
+        "--env X_USE_HOME=",
+        "/absolute/path/to/x-use/.venv/bin/x-use mcp",
+        '"env": {"X_USE_HOME": "/absolute/path/to/x-use-data"}',
+        "[mcp_servers.x-use.env]",
+        '"command": "/absolute/path/to/x-use/.venv/bin/x-use"',
+        "[mcp_servers.x-use]",
+        "add_account(",
+        "update_account(",
+        "get_account_health(",
+        "approve_draft",
     ):
         assert required in flat, f"root SKILL.md no longer covers: {required}"
 
-    # Clients without MCP reload support need a restart before tool-dependent setup.
     assert "restart the client" in flat, "root SKILL.md must cover clients needing a restart"
-    # Cookie values must never be pasted into a conversation.
     assert "Never ask the user to paste" in flat
 
 

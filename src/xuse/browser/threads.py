@@ -27,9 +27,6 @@ def _merge_order(order, batch):
 
 
 async def _snapshots(column):
-    # One evaluation preserves the order of a single rendered sample even when
-    # the timeline virtualizes cards. Inspect only visible primary-column cards;
-    # exclude quote articles, ads, dialogs and sidebar material before parsing.
     from .page import _CARD, _ELIGIBLE_CARD, _SNAPSHOT
 
     expression = "cards => cards.slice(0,100).filter(" + _ELIGIBLE_CARD + ").map(" + _SNAPSHOT + ")"
@@ -72,7 +69,6 @@ async def read_thread(browser, tweet_url, limit=20):
             tweets.setdefault(tweet.tweet_id, tweet)
         _merge_order(order, batch)
         if step == 0 and focal not in tweets:
-            # A quote/sidebar/hidden/promoted card cannot satisfy the focal proof.
             raise BrowserActionError("tweet_not_found")
         if len(tweets) >= limit:
             stop_reason = "limit_reached"
@@ -82,8 +78,6 @@ async def read_thread(browser, tweet_url, limit=20):
             stop_reason = "no_growth"
             break
         if step + 1 < min(12, 3 + (limit + 7) // 8):
-            # Hovering a tall timeline would scroll its center into view and
-            # skip intermediate rows. Move inside its current viewport bounds.
             point = await column.evaluate("""column => {
               const b=column.getBoundingClientRect();
               return {x:Math.max(1,Math.min(innerWidth-1,b.left+b.width/2)),
@@ -92,7 +86,6 @@ async def read_thread(browser, tweet_url, limit=20):
             await browser.page.mouse.move(point["x"], point["y"])
             browser._reusable_navigation = None
             await browser.page.mouse.wheel(0, 800)
-            # Wheel dispatch does not wait for scroll/hydration completion.
             await asyncio.sleep(0.25)
 
     await browser.check_blocked()

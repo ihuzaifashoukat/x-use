@@ -14,7 +14,6 @@ def _clamp(text: str, limit: int = MAX_TWEET_CHARS) -> str:
     if len(text) <= limit:
         return text
     trimmed = text[:limit]
-    # Soft trim at a boundary if possible (avoid mid-word punctuation)
     return trimmed.rstrip(" .,;:!\n")
 
 _PROMPT_STARTERS = ("write", "generate", "compose", "draft", "create", "craft")
@@ -95,7 +94,6 @@ async def generate_post_text_if_needed(
         service_preference=llm_settings.service_preference,
         model_name=llm_settings.model_name_override,
         max_tokens=llm_settings.max_tokens,
-        # `is not None` so an explicit temperature=0.0 survives to the provider.
         temperature=llm_settings.temperature if llm_settings.temperature is not None else 0.7,
         hard_character_limit=MAX_TWEET_CHARS,
     )
@@ -103,7 +101,6 @@ async def generate_post_text_if_needed(
         base = (data.get("text") or "").strip()
         hashtags = data.get("hashtags") or []
         suffix = (" " + " ".join([h if h.startswith("#") else f"#{h}" for h in hashtags[:4]])) if hashtags else ""
-        # Ensure final composed text does not exceed MAX_TWEET_CHARS
         available = MAX_TWEET_CHARS - len(suffix)
         available = max(0, available)
         base = _clamp(base, available)
@@ -115,7 +112,6 @@ async def generate_post_text_if_needed(
         return _clamp(composed)
 
     logger.info(f"Structured generation failed ({err}). Falling back to plain text generation.")
-    # Strengthen fallback request with explicit constraints
     constrained_prompt = (
         f"{prompt_text}\n\nConstraints: Reply with a single, concise tweet under {MAX_TWEET_CHARS} characters."
         " No hashtags in the text; you may include them only if the prompt explicitly asks."
@@ -129,7 +125,7 @@ async def generate_post_text_if_needed(
     )
     if not generated_text:
         logger.error("LLM generation failed on every attempt; no usable post text.")
-        return ""  # never return the prompt itself as post text
+        return ""
     return _clamp(generated_text)
 
 

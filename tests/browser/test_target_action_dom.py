@@ -1,4 +1,4 @@
-﻿"""Native engagement controls remain bound to the verified primary post."""
+"""Native engagement controls remain bound to the verified primary post."""
 import pytest
 
 from xuse.browser.errors import BrowserActionError

@@ -38,8 +38,6 @@ def fresh_dotenv_loader(monkeypatch, tmp_path):
     return tmp_path
 
 
-# --- _resolve_api_key precedence -------------------------------------------
-
 
 def test_env_var_beats_settings_json(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env-secret-AAA")
@@ -66,8 +64,6 @@ def test_no_key_anywhere_resolves_to_none():
     assert value is None
     assert source == "none"
 
-
-# --- build_client: key sources ----------------------------------------------
 
 @pytest.mark.skipif(not clients_module.OPENAI_AVAILABLE, reason="openai SDK not installed")
 def test_build_client_uses_env_key_over_config(monkeypatch, make_config_loader):
@@ -140,20 +136,18 @@ def test_legacy_gemini_azure_keys_warn_and_are_ignored(make_config_loader, caplo
                                "azure_openai_api_key": "azure-sentinel-777"}}, accounts=[])
     with caplog.at_level(logging.WARNING):
         client, _ = build_client(loader)
-    assert client is None  # no usable key — legacy keys do not initialize anything
+    assert client is None
     assert "ignored" in caplog.text
     assert "AIza-SENTINEL-CONFIG-888" not in caplog.text
     assert "azure-sentinel-777" not in caplog.text
 
 
-# --- .env loading ------------------------------------------------------------
-
 
 def test_missing_dotenv_is_a_noop(fresh_dotenv_loader, monkeypatch):
     monkeypatch.delenv("XUSE_TEST_SENTINEL", raising=False)
-    env_module.load_env()  # must not raise, must not change the environment
+    env_module.load_env()
     assert os.environ.get("XUSE_TEST_SENTINEL") is None
-    env_module.load_env()  # idempotent second call
+    env_module.load_env()
     assert os.environ.get("XUSE_TEST_SENTINEL") is None
 
 
@@ -171,8 +165,6 @@ def test_dotenv_never_overrides_process_env(fresh_dotenv_loader, monkeypatch):
     assert os.environ.get("XUSE_TEST_SENTINEL") == "from-process-env"
 
 
-# --- key values never reach the logs ----------------------------------------
-
 
 @pytest.mark.skipif(not clients_module.OPENAI_AVAILABLE, reason="openai SDK not installed")
 def test_key_values_never_appear_in_logs(monkeypatch, make_config_loader, caplog):
@@ -183,5 +175,4 @@ def test_key_values_never_appear_in_logs(monkeypatch, make_config_loader, caplog
         build_client(loader)
     assert "sk-SENTINEL-ENV-999" not in caplog.text
     assert "AIza-SENTINEL-CONFIG-888" not in caplog.text
-    # The safe-to-log source label is present instead.
     assert "env var OPENAI_API_KEY" in caplog.text

@@ -23,9 +23,9 @@ from xuse.core.config_loader import CONFIG_DIR, PROJECT_ROOT, ConfigLoader
 
 logger = logging.getLogger(__name__)
 
-try:  # Reuse the engine's key resolution/placeholder rejection when importable.
+try:
     from xuse.core.llm_service.clients import _is_api_key_valid, _resolve_api_key
-except Exception:  # pragma: no cover - fallback for partial installs
+except Exception:  # pragma: no cover
     def _is_api_key_valid(key_name: str, key_value: Optional[str]) -> bool:
         if not key_value:
             return False
@@ -45,12 +45,10 @@ except Exception:  # pragma: no cover - fallback for partial installs
 @dataclass
 class Check:
     name: str
-    status: str  # "PASS" | "FAIL" | "SKIP"
+    status: str
     detail: str = ""
     hint: str = ""
 
-
-# --- Cookie helpers (shared with init_wizard) ---
 
 def resolve_cookie_path(candidate: str) -> Optional[Path]:
     """Resolve a cookie path the same way browser_manager/cookies.py does:
@@ -84,19 +82,15 @@ def check_cookie_data(data: Any) -> Tuple[bool, List[str]]:
             try:
                 exp_value = float(exp)
             except (TypeError, ValueError):
-                exp_value = None  # unparseable expiry — treated as a session cookie
-            # exp_value <= 0 (puppeteer exports use -1, others 0) marks a
-            # session cookie: valid by definition, never an expiry problem.
+                exp_value = None
             if exp_value is not None and 0 < exp_value < time.time():
                 try:
                     when = datetime.fromtimestamp(exp_value).strftime("%Y-%m-%d")
                 except (OSError, OverflowError, ValueError):
-                    when = "an unknown date"  # never let timestamp conversion crash the check
+                    when = "an unknown date"
                 problems.append(f"'{required}' cookie expired on {when}")
     return (not problems), problems
 
-
-# --- Individual checks ---
 
 def _check_config_files(loader: ConfigLoader) -> List[Check]:
     settings_ok = loader.settings_file.is_file() and bool(loader.settings)
@@ -217,8 +211,6 @@ def _check_mcp_browser(settings: Dict[str, Any]) -> List[Check]:
                             f"install the runtime with `python -m pip install {backend}`"))
         return checks
     except Exception:
-        # Driver subprocess failures can echo environment/config data. Do not
-        # expose stdout, stderr, command arguments, or their exception chains.
         checks.append(Check(f"mcp:{backend}-runtime", "FAIL", f"{product_name} driver inspection failed",
                             f"repair the {product_name} installation with `python -m pip install --upgrade {backend}`"))
         return checks
@@ -238,9 +230,6 @@ def _check_mcp_browser(settings: Dict[str, Any]) -> List[Check]:
 
 
 def _check_browser(settings: Dict[str, Any], *, include_mcp: bool = False) -> List[Check]:
-    # Preserve the legacy helper's default API, including driver checks. Doctor
-    # opts into MCP selection; callers testing/using the Selenium helper retain
-    # its original behavior. This also preserves the CLI's injection seam.
     mcp_checks = []
     if include_mcp:
         mcp_checks = _check_mcp_browser(settings)
@@ -452,8 +441,6 @@ def _check_proxies(loader: ConfigLoader, accounts: List[Dict[str, Any]], *, incl
                     continue
                 if resolved is None:
                     continue
-                # The validated server excludes authentication. TCP reachability
-                # alone cannot establish proxy authentication or X connectivity.
                 display = resolved["server"]
                 parts = urlparse(display)
                 port = parts.port or {"http": 80, "https": 443, "socks5": 1080}[parts.scheme]
@@ -500,12 +487,10 @@ def _check_proxies(loader: ConfigLoader, accounts: List[Dict[str, Any]], *, incl
     return checks
 
 
-# --- Entry point ---
-
 def run_checks() -> int:
     """Run all checks, print the table, return process exit code."""
     from xuse.utils.env import load_env
-    load_env()  # make .env-provided LLM keys visible to the checks below
+    load_env()
     loader = ConfigLoader()
     settings = loader.get_settings() or {}
     accounts = loader.get_accounts_config() or []

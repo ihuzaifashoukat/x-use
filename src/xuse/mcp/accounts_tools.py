@@ -28,7 +28,6 @@ from .annotations import LOCAL_DESTRUCTIVE, LOCAL_WRITE, LOCAL_WRITE_IDEMPOTENT,
 
 logger = logging.getLogger(__name__)
 
-# Account ids land in file paths; same charset rule as the metrics tools.
 _SAFE_ACCOUNT_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -42,8 +41,6 @@ def _refresh(ctx: Ctx, accounts: List[Dict[str, Any]]) -> None:
 
 async def _close_after_config_change(ctx: Ctx, account: str) -> None:
     close = getattr(ctx.session_pool, "close_after_config_change", None)
-    # Production pools retain this closure after caller cancellation. Simple
-    # injected pools can keep their existing close-only interface.
     await (close if callable(close) else ctx.session_pool.close)(account)
 
 
@@ -143,7 +140,6 @@ def _import_cookies(account_id: str, cookie_file: str, *, config_dir: Optional[P
         private_state_file(dest)
         prepared = True
         if existed:
-            # Config mutation may still fail after replacing this file.
             fd, tmp_name = tempfile.mkstemp(dir=str(dest.parent),
                                             prefix=f".{account_id}_cookies-", suffix=".bak")
             os.close(fd)
@@ -155,16 +151,12 @@ def _import_cookies(account_id: str, cookie_file: str, *, config_dir: Optional[P
         os.close(fd)
         staged = Path(tmp_name)
         private_state_file(staged)
-        # Save only the validated snapshot. Storage-state origins and exporter
-        # metadata are not credentials and must not be copied into our store.
         with staged.open("wb") as stream:
             stream.write(normalized)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(staged, dest)
     except OSError:
-        # A failed replace leaves the old file intact. A new empty file made
-        # while establishing private permissions belongs to this attempt only.
         for abandoned in (staged, backup, dest if prepared and not existed else None):
             if abandoned is not None:
                 try:
@@ -322,8 +314,6 @@ def register_account_tools(server, ctx: Ctx) -> None:
                     raw["action_config"] = dict(action_config)
                 if cookie_rel:
                     raw["cookie_file_path"] = cookie_rel
-                    # Inline credentials take precedence during browser startup.
-                    # An explicit file refresh must replace that older source.
                     raw.pop("cookies", None)
             return accounts
 
