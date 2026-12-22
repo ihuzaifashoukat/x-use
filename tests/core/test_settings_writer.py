@@ -25,7 +25,7 @@ def test_mutate_requires_dict_result(tmp_path):
     writer = SettingsConfigWriter(settings_file)
     with pytest.raises(SettingsWriteError):
         writer.mutate(lambda s: ["not", "a", "dict"])
-    assert settings_file.read_text() == "{}"  # original untouched
+    assert settings_file.read_text() == "{}"
 
 
 def test_missing_file_starts_empty(tmp_path):

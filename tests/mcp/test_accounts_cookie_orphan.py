@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     accounts,
     assert_error_envelope,
     browser_factory,
@@ -62,7 +62,7 @@ async def test_add_account_failed_mutation_leaves_no_cookie_orphan(
     result = await call_tool(mcp_server, "add_account", {
         "account_id": "ghost",
         "cookie_file": str(cookie_export),
-        "persona": "x" * 4001,  # over the 4000-char limit -> mutation fails
+        "persona": "x" * 4001,
     })
 
     assert_error_envelope(result)
@@ -76,7 +76,7 @@ async def test_update_account_failed_mutation_leaves_no_cookie_orphan(
     result = await call_tool(mcp_server, "update_account", {
         "account": "acc1",
         "cookie_file": str(cookie_export),
-        "action_config": {"bogus_knob": True},  # rejected by the write gate
+        "action_config": {"bogus_knob": True},
     })
 
     assert_error_envelope(result, "bogus_knob")

@@ -66,14 +66,9 @@ class AccountsConfigWriter:
             try:
                 AccountConfig.model_validate(normalized)
             except ValidationError as exc:
-                # Pydantic's default string includes input values, which may
-                # contain an invalid cookie, password or API-key payload.
                 for problem in exc.errors(include_input=False, include_url=False):
                     field = ".".join(str(part) for part in problem["loc"]) or "account"
                     detail = problem["type"]
-                    # Only built-in numeric length constraints are safe to
-                    # surface; arbitrary validator messages/context can carry
-                    # submitted secrets even when input itself is excluded.
                     bound = {"string_too_long": "max_length",
                              "string_too_short": "min_length"}.get(detail)
                     limit = (problem.get("ctx") or {}).get(bound) if bound else None
@@ -89,9 +84,6 @@ class AccountsConfigWriter:
                 if account_id in account_ids:
                     errors.append(f"Duplicate account id '{account_id}'.")
                 account_ids.add(account_id)
-            # Pydantic ignores unknown keys by default, but the RAW dict (not
-            # the cleaned model) is what gets written — so a typo'd knob would
-            # persist and be silently ignored forever. Reject them at the gate.
             action_config = normalized.get("action_config")
             if isinstance(action_config, dict):
                 unknown = sorted(set(action_config) - set(ActionConfig.model_fields))
@@ -125,9 +117,6 @@ class AccountsConfigWriter:
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             shutil.copy2(self.accounts_file, self.backups_dir / f"accounts-{stamp}.json")
         except OSError as e:
-            # The guarantee is "backup before replace": a failed backup must
-            # block the atomic write, and it must surface as the documented
-            # error type, not a raw OSError.
             raise ConfigWriteError(
                 f"Backup of {self.accounts_file} failed: {e}") from e
         backups = sorted(self.backups_dir.glob("accounts-*.json"))
@@ -144,7 +133,7 @@ class AccountsConfigWriter:
             fd, tmp_name = tempfile.mkstemp(dir=str(target.parent),
                                             prefix=".accounts-", suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                fd = None  # The context manager now owns this descriptor.
+                fd = None
                 json.dump(accounts, f, indent=2, ensure_ascii=False)
                 f.write("\n")
                 f.flush()

@@ -89,9 +89,6 @@ def installed_init_check(directory: Path) -> dict:
     for key in ("PYTHONPATH", "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL"):
         environment.pop(key, None)
     command = [sys.executable, "-m", "xuse.cli", "init"]
-    # Enter accepts the recommended defaults for a fresh setup. Decline cookie
-    # import and API keys; no account export or browser is involved. Allow for
-    # Windows ACL setup under runner load without shortening individual phases.
     fresh = subprocess.run(command, input="\n\nn\nn\n", cwd=directory,
                            env=environment, capture_output=True, text=True,
                            encoding="utf-8", timeout=90)
@@ -121,7 +118,6 @@ def installed_init_check(directory: Path) -> dict:
     for name, _ in packaged_skills():
         for target in SKILL_TARGETS:
             assert (client_home / target / name / "SKILL.md").is_file(), "Init did not install isolated client skills."
-    # Operator edits must survive Enter on subsequent runs byte for byte.
     settings_path.write_text('{"operator":"keep these exact bytes"}', encoding="utf-8")
     accounts_path.write_text('[{"account_id":"existing","is_active":false}]', encoding="utf-8")
     original = [path.read_bytes() for path in (settings_path, accounts_path)]
@@ -161,8 +157,6 @@ async def package_protocol_check(directory: Path, expect_installed: bool, driver
         assert server.xuse_ctx.session_pool._runtime is None, "Introspection started a browser."
     finally:
         await shutdown(server)
-    # Explicit empty configuration keeps this script safe even when a local
-    # editable installation anchors PROJECT_ROOT to an existing checkout.
     bootstrap = (
         "from xuse.mcp.stdio import enforce_stdio_stdout_hygiene; "
         "enforce_stdio_stdout_hygiene(); "
@@ -181,8 +175,6 @@ async def package_protocol_check(directory: Path, expect_installed: bool, driver
         entrypoints = [("module", sys.executable, ["-m", "xuse.mcp.server"]),
                        ("cli", str(launcher), ["mcp"]),
                        ("registry", str(registry_launcher), [])]
-    # No account material exists in the child. Keep its ordinary startup
-    # warnings out of protocol stdout and do not upload arbitrary process logs.
     class ProtocolErrors(logging.Handler):
         count = 0
 
@@ -291,22 +283,14 @@ async def browser_check(artifacts: Path | None, channel: str | None, driver: str
 async def run(args, report):
     report["stage"] = "installed_package"
     with tempfile.TemporaryDirectory(prefix="xuse-ci-empty-") as temporary:
-        # macOS exposes its temp tree through /var -> /private/var. Resolve
-        # this OS alias before handing paths to the strict private-state
-        # checks, which correctly reject symlink ancestors in supplied paths.
         directory = Path(temporary).resolve()
         previous = Path.cwd()
         previous_home = os.environ.get("X_USE_HOME")
         try:
             os.chdir(directory)
-            # Editable imports can otherwise anchor defaults to the checkout,
-            # and inherited X_USE_HOME can point at real account material.
             os.environ["X_USE_HOME"] = str(directory)
             report["package"] = installed_package_check(args.expect_installed, args.driver)
             if args.mode in ("package", "all"):
-                # The OS temp directory may grant other users access. Keep
-                # the identity check above in an empty cwd, then atomically
-                # create a private child for database/protocol fixtures.
                 from xuse.core.local_state import private_state_file
                 directory = directory / "private-fixture"
                 private_state_file(directory / ".bootstrap")
@@ -348,8 +332,6 @@ def main() -> int:
     try:
         asyncio.run(run(args, report))
     except Exception as error:
-        # Even diagnostics use fixed labels. No traceback or arbitrary browser
-        # exception text is saved or printed by this credential-free smoke.
         report["error_type"] = type(error).__name__
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)

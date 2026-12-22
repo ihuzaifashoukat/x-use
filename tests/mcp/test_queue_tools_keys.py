@@ -7,7 +7,7 @@ import pytest
 from xuse.mcp.server import create_server
 from xuse.queue import QueueConfig, QueueRunner, QueueStore
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     accounts,
     assert_error_envelope,
     browser_factory,
@@ -62,13 +62,9 @@ def queue_server(config_loader, session_pool, draft_store, queue_store, queue_ru
     server = create_server(config_loader=config_loader, session_pool=session_pool,
                            draft_store=draft_store, queue_store=queue_store,
                            queue_runner=queue_runner)
-    server.xuse_ctx.processed_keys = set()  # hermetic dedup store
+    server.xuse_ctx.processed_keys = set()
     return server
 
-
-# ---------------------------------------------------------------------------
-# Post dedup key must include media and community
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -119,10 +115,6 @@ async def test_identical_text_media_community_is_a_duplicate(queue_server):
     assert_error_envelope(second, "Already queued")
 
 
-# ---------------------------------------------------------------------------
-# process_queue input validation
-# ---------------------------------------------------------------------------
-
 
 @pytest.mark.asyncio
 async def test_process_queue_rejects_max_actions_zero(queue_server):
@@ -138,10 +130,6 @@ async def test_process_queue_rejects_negative_max_actions(queue_server):
     assert_error_envelope(result, "max_actions must be >= 1")
 
 
-# ---------------------------------------------------------------------------
-# process_queue(account) on a paused account: frozen, not condemned
-# ---------------------------------------------------------------------------
-
 
 @pytest.fixture
 def paused_drain_server(make_config_loader, session_pool, draft_store,
@@ -152,7 +140,6 @@ def paused_drain_server(make_config_loader, session_pool, draft_store,
     )
 
     def is_active(account_id):
-        # Mirrors server.py's _is_active_account wiring.
         for raw in loader.get_accounts_config():
             if isinstance(raw, dict) and raw.get("account_id") == account_id:
                 return bool(raw.get("is_active", True))
@@ -173,7 +160,6 @@ def paused_drain_server(make_config_loader, session_pool, draft_store,
 @pytest.mark.asyncio
 async def test_process_queue_on_paused_account_defers_without_executing(
         paused_drain_server, queue_store, fake_executor):
-    # Enqueue is refused for paused accounts, so seed the store directly.
     item = queue_store.add(account="acc2", action="post",
                            payload={"text": "weekend post"},
                            dedup_key="post_acc2_seed")

@@ -32,8 +32,6 @@ from .local_reads import read_event_tail, read_json
 
 logger = logging.getLogger(__name__)
 
-# Account ids are interpolated into filesystem paths; restrict to a charset
-# that cannot traverse (no dots, slashes, or backslashes).
 _SAFE_ACCOUNT_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -70,9 +68,6 @@ def _send_diagnostics(error) -> Optional[Dict[str, Any]]:
 def guard(fn):
     """Preserve the JSON error envelope and signal failure on the MCP wire."""
 
-    # SDK v1 wraps typing.Dict outputs in {"result": ...}; native dict[str,
-    # Any] outputs have a root object schema. Match the existing successful
-    # result schema instead of letting explicit error results fail validation.
     wrapped_output = fn.__annotations__.get("return") == Dict[str, Any]
 
     def failure(envelope):
@@ -107,10 +102,16 @@ def guard(fn):
                     "Stopped before any composer or send action; accept it with "
                     "manage_conversation(operation='accept_request') and then approve the draft again."
                 )
+            if isinstance(e, BrowserSessionError) and e.reason == "browser_unavailable":
+                result["error"]["recovery"] = (
+                    "The browser did not start, so the cookies were not tried. Install the bundled browser with "
+                    "`python -m patchright install chromium`, or set mcp.browser_channel to chrome or msedge. "
+                    "Then restart the MCP server."
+                )
             if isinstance(e, BrowserSessionError) and getattr(e, "reason", None) == "session_expired":
                 result["error"]["recovery"] = "Close the session and refresh cookies if needed. Restart the MCP server if its browser disconnected, then resume account actions."
             return failure(result)
-        except Exception as e:  # noqa: BLE001 — the contract is: never crash
+        except Exception as e:  # noqa: BLE001
             logger.exception("MCP tool '%s' failed.", fn.__name__)
             return failure(ex.error_envelope(type(e).__name__, str(e)))
 
@@ -209,8 +210,6 @@ def register_tools(server, ctx: Ctx) -> None:
             if isinstance(loaded_summary, dict):
                 summary = loaded_summary
             else:
-                # Corrupt-but-valid JSON (e.g. a list): never return the wrong
-                # shape verbatim under ok:true — the documented summary is a dict.
                 warning = (
                     f"Metrics file for account '{account}' has an unexpected shape "
                     f"({type(loaded_summary).__name__}, expected an object). Returning default counters."
@@ -336,8 +335,6 @@ def register_tools(server, ctx: Ctx) -> None:
                 ctx.draft_store.set_status(draft_id, status)
             except Exception:
                 if original_error is not None:
-                    # Keep cancellation/error metadata, including the reserved
-                    # action ID. The persisted approval remains uncertain.
                     logger.exception("Draft outcome persistence failed while handling an action failure.")
                     return
                 error = ToolError("Action finished but its draft outcome could not be recorded. Inspect the draft and action ledger; do not repeat the write.")
@@ -350,14 +347,8 @@ def register_tools(server, ctx: Ctx) -> None:
         try:
             result = await actions.execute_draft(ctx, draft)
         except (Exception, asyncio.CancelledError) as e:
-            # Crash-window self-heal: a dedup-duplicate rejection means this
-            # exact action already executed (e.g. the server died after the
-            # write landed but before the "executed" append) — the draft IS
-            # executed, so don't mislabel it "failed".
             action_id = getattr(e, "action_id", None)
             if draft.action == "publish_thread":
-                # The journal, not a generic dedup message, is authoritative for
-                # a sequence that may have published only some of its parts.
                 from .thread_tools import _store, thread_result
                 try:
                     progress = thread_result(_store(ctx).get(draft.payload["run_id"]))
@@ -378,8 +369,6 @@ def register_tools(server, ctx: Ctx) -> None:
                 )
                 record_outcome(status, original_error=e)
             elif uses_playwright(ctx):
-                # Preflight/budget denial occurred before a write reservation.
-                # Keep the exact reviewed draft available after recovery.
                 record_outcome("pending", original_error=e)
             else:
                 record_outcome("failed", original_error=e)
@@ -393,9 +382,6 @@ def register_tools(server, ctx: Ctx) -> None:
         record_outcome("executed", result=result)
         return ok_(draft_id=draft_id, status="executed", result=result)
 
-    # Write tools: post_tweet, generate_and_post, reply_to_tweet, engage,
-    # run_cycle. Queue tools land in the queue task; account/support tools
-    # register in their own tasks.
     from .accounts_tools import register_account_tools
     from .composite_tools import register_composite_tools
     from .engage import register_engage_tool
@@ -429,6 +415,5 @@ def register_tools(server, ctx: Ctx) -> None:
     register_analytics_tools(server, ctx)
     register_notifications_tools(server, ctx)
     register_control_tools(server, ctx)
-    # Non-tool surfaces: workflow prompts and read-only context resources.
     register_prompts(server, ctx)
     register_resources(server, ctx)

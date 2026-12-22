@@ -205,7 +205,6 @@ async def test_uncertain_cleanup_is_not_reported_as_success(mcp_server, async_pr
     assert retained is not None
     second = await call_tool(mcp_server, 'test_proxy', {'proxy_url': 'http://proxy.invalid:80'})
     assert not second['ok'] and async_probe['created'] == 1
-    # Server shutdown can retry exactly this retained owner; no foreign targets.
     async_probe['uncertain_cleanup'] = False
     retained._process_guard = None
     assert await proxy_tools.close_proxy_probe(mcp_server.xuse_ctx)

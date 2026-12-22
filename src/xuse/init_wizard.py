@@ -28,8 +28,6 @@ from xuse.core.local_state import private_state_file
 from xuse.models import AccountConfig
 from xuse.setup_defaults import DEFAULT_ACCOUNTS, DEFAULT_SETTINGS
 
-# Read-only templates belong to the checkout, independently of the operator's
-# writable X_USE_HOME. Installed wheels use the minimal defaults below.
 PRESETS_DIR = Path(__file__).resolve().parents[2] / "presets"
 
 
@@ -49,8 +47,6 @@ BUILT_IN_PRESETS = {
     "accounts": _BuiltInPreset("reviewed_outreach.json", DEFAULT_ACCOUNTS),
 }
 
-# Account ids are interpolated into cookie file paths; same charset rule as
-# the MCP layer (no dots, slashes, or backslashes — no traversal).
 _SAFE_ACCOUNT_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 SETTINGS_PRESET_BLURBS = {
@@ -76,10 +72,6 @@ ENV_KEYS = [
 ]
 
 
-# ---------------------------------------------------------------------------
-# Small helpers
-# ---------------------------------------------------------------------------
-
 def _load_json(path: Preset) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -102,8 +94,6 @@ def _choose_preset(kind: str, blurbs: Dict[str, str]) -> Optional[Preset]:
     for i, p in enumerate(presets, start=1):
         blurb = blurbs.get(p.name, "")
         typer.echo(f"  {i}) {p.name}" + (f" — {blurb}" if blurb else ""))
-    # Recommend current MCP setup only for a new config. Enter still preserves
-    # existing settings/accounts, and an explicit 0 always skips either step.
     recommended = {"settings": "beginner-patchright.json", "accounts": "reviewed_outreach.json"}
     default_choice = 0
     if not (CONFIG_DIR / f"{kind}.json").exists():
@@ -161,10 +151,6 @@ def _write_env(path: Path, updates: Dict[str, str]) -> None:
     private_state_file(path).write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
-# ---------------------------------------------------------------------------
-# Wizard steps
-# ---------------------------------------------------------------------------
-
 def _settings_step() -> None:
     target = CONFIG_DIR / "settings.json"
     preset = _choose_preset("settings", SETTINGS_PRESET_BLURBS)
@@ -182,8 +168,6 @@ def _settings_step() -> None:
 def _import_cookies(account_id: str) -> str:
     """Prompt for a cookie export, copy it under config/, return cookie_file_path."""
     if not _SAFE_ACCOUNT_ID.fullmatch(account_id or ""):
-        # Defense in depth: the id lands in the destination path, so an id
-        # like "../evil" would write session secrets outside config/.
         raise ValueError(f"Invalid account id {account_id!r}: use letters, digits, '_' or '-'.")
     cookie_rel = f"config/{account_id}_cookies.json"
     src = typer.prompt(
@@ -209,7 +193,6 @@ def _import_cookies(account_id: str) -> str:
     try:
         json.loads(raw.decode("utf-8-sig"))
     except (UnicodeError, ValueError, RecursionError):
-        # Generic reason only: the parser's message can quote file content.
         typer.secho(f"Could not parse {src_path} as JSON — not imported.",
                     fg=typer.colors.YELLOW)
         return cookie_rel
@@ -229,8 +212,6 @@ def _import_cookies(account_id: str) -> str:
                         f"x-use cannot use: {listed}", fg=typer.colors.YELLOW)
     dest = CONFIG_DIR / f"{account_id}_cookies.json"
     if src_path.resolve() == dest.resolve():
-        # The export already sits at the convention path — copying it onto
-        # itself raises SameFileError; use it in place instead.
         typer.echo(f"Cookie export already at {dest} — using it in place.")
         return cookie_rel
     if dest.exists() and not typer.confirm(f"{dest} already exists. Overwrite?", default=False):
@@ -288,9 +269,6 @@ def _accounts_step() -> None:
             }]
 
     if not accounts:
-        # The user skipped the preset and declined to configure an account —
-        # the menu promised "configure later", so don't write an empty
-        # (doctor-FAILing) accounts.json.
         typer.echo("No accounts configured — skipping accounts.json (copy "
                    "presets/accounts/<preset>.json to config/accounts.json before running).")
         return
@@ -337,10 +315,6 @@ def _llm_keys_step() -> None:
     _write_env(env_path, updates)
     typer.secho(f"Wrote {env_path} ({len(updates)} key(s)).", fg=typer.colors.GREEN)
 
-
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
 
 def run_wizard() -> None:
     typer.echo("x-use setup wizard")

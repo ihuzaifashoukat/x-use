@@ -22,9 +22,6 @@ def validate_legacy_proxy(proxy: Optional[str], browser_type: str, additional_op
     proxy_parts = None
     if proxy is not None and proxy != "":
         proxy_parts = urlsplit(validate_proxy_url(proxy, allow_environment=False))
-        # These legacy launch options have no authentication callback. Chrome
-        # explicitly ignores URL userinfo in manual proxy settings; Firefox's
-        # host/port preferences cannot carry it either. Reject before launch.
         if proxy_parts.username is not None or proxy_parts.password is not None:
             raise ValueError("Authenticated proxies require the patchright or playwright backend; legacy Selenium proxy authentication is unsupported.")
         if browser_type not in ('chrome', 'firefox'):
@@ -48,15 +45,9 @@ def configure_driver_options(
     proxy_parts = validate_legacy_proxy(proxy, browser_type, additional_options)
     user_agent = get_user_agent(custom_user_agent)
     if browser_type == 'chrome':
-        # Chromium only treats '--'-prefixed tokens as switches; a bare
-        # 'user-agent=...' token is parsed as a positional URL argument.
-        # undetected-chromedriver manages its own User-Agent — passing one
-        # through its capability flow can conflict, so leave UC alone.
         if not for_undetected:
             options.add_argument(f"--user-agent={user_agent}")
     elif browser_type == 'firefox':
-        # Firefox has no user-agent CLI switch; the override preference is
-        # the only mechanism.
         options.set_preference("general.useragent.override", user_agent)
 
     if headless:
@@ -93,10 +84,6 @@ def configure_driver_options(
                 options.set_preference('network.proxy.ssl', host)
                 options.set_preference('network.proxy.ssl_port', port)
 
-    # Reduce automation fingerprints for Chrome — plain chromedriver only.
-    # undetected-chromedriver applies its own equivalents internally, and
-    # passing excludeSwitches through its capability flow makes modern
-    # chromedriver reject the session ("unrecognized chrome option").
     if browser_type == 'chrome' and not for_undetected:
         try:
             options.add_experimental_option("excludeSwitches", ["enable-automation"])

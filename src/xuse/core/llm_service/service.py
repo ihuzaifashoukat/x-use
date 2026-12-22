@@ -30,7 +30,7 @@ class LLMService:
     async def generate_text(
         self,
         prompt: str,
-        service_preference: Optional[str] = None,  # DEPRECATED: ignored — single client
+        service_preference: Optional[str] = None,
         system_prompt: Optional[str] = None,
         messages: Optional[List[Dict[str, str]]] = None,
         **call_params: Any,
@@ -41,12 +41,9 @@ class LLMService:
         model_name = call_params.pop("model_name", None)
         model_param = call_params.pop("model", None)
         if model_name and model_param:
-            # Pop BOTH before resolving precedence: a short-circuit here used
-            # to leave 'model' in call_params, and the resulting TypeError was
-            # swallowed by the broad except below into a silent None.
             raise ValueError("pass only one of model_name/model")
         model = model_name or model_param or self.default_model
-        call_params.setdefault("max_tokens", 1200)  # reasoning-model headroom
+        call_params.setdefault("max_tokens", 1200)
         built_messages = messages if messages is not None else (
             ([{"role": "system", "content": system_prompt}] if system_prompt else [])
             + [{"role": "user", "content": prompt}]
@@ -59,10 +56,6 @@ class LLMService:
                 if text:
                     return text
                 finish_reason = getattr(response.choices[0], "finish_reason", None)
-                # Empty content with finish_reason "length" means the budget was
-                # consumed by hidden reasoning tokens — retry once with a bigger
-                # budget instead of failing the caller. Pinned-low max_tokens in
-                # existing settings files self-heal this way.
                 retryable = (
                     finish_reason == "length"
                     and attempt == 0
@@ -77,7 +70,7 @@ class LLMService:
                 logger.warning(
                     "LLM returned empty content (finish_reason=length); retrying with max_tokens=%s.",
                     call_params["max_tokens"])
-            return text  # second attempt also empty after the bump
+            return text
         except Exception as e:
             logger.error("LLM generation failed: %s", e, exc_info=True)
             return None
@@ -87,7 +80,7 @@ class LLMService:
         task_instruction: str,
         schema: Dict[str, Any],
         *,
-        service_preference: Optional[str] = None,  # DEPRECATED: ignored — single client
+        service_preference: Optional[str] = None,
         require_markdown_fences: bool = False,
         max_retries: int = 2,
         system_prompt: Optional[str] = None,
@@ -101,9 +94,6 @@ class LLMService:
         fall back to plain text (some OpenAI-compatible providers reject
         response_format)."""
         if self.client is None:
-            # Not configured is not a provider outage: fail fast with an
-            # honest reason instead of looping through max_retries attempts
-            # that all end in a misleading "No response from LLM".
             return None, "LLM not configured (no API key)"
 
         prompt = build_structured_json_prompt(

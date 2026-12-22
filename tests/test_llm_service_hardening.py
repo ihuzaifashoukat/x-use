@@ -28,7 +28,7 @@ async def test_generate_text_rejects_both_model_name_and_model(monkeypatch, make
     service = make_service(monkeypatch, make_config_loader, client)
     with pytest.raises(ValueError, match="pass only one of model_name/model"):
         await service.generate_text("hi", model_name="a", model="b")
-    assert client.chat.completions.calls == []  # rejected before any API call
+    assert client.chat.completions.calls == []
 
 
 @pytest.mark.asyncio

@@ -6,7 +6,6 @@ import time
 import random
 from datetime import datetime, timezone
 
-# Ensure src directory is in Python path for imports
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from xuse.core.config_loader import ConfigLoader
@@ -21,9 +20,7 @@ from xuse.features.engagement import TweetEngagement
 from xuse.features.analyzer import TweetAnalyzer
 from xuse.utils.metrics import MetricsRecorder
 
-# Initialize main config loader and logger
 main_config_loader = ConfigLoader()
-# Configure logging and get module logger
 setup_logger(main_config_loader)
 logger = logging.getLogger(__name__)
 
@@ -34,8 +31,7 @@ class TwitterOrchestrator:
         self.global_settings = self.config_loader.get_settings()
         self.accounts_data = self.config_loader.get_accounts_config()
         
-        self.processed_action_keys = self.file_handler.load_processed_action_keys() # Load processed action keys
-        # Analysis and decision config snapshots
+        self.processed_action_keys = self.file_handler.load_processed_action_keys()
         ta = self.global_settings.get('twitter_automation', {})
         self.analysis_config = ta.get('analysis_config', {})
         self.engagement_decision_cfg = ta.get('engagement_decision', {"enabled": False})
@@ -52,14 +48,11 @@ class TwitterOrchestrator:
         try:
             handle = (user_handle or "").strip().lstrip('@').lower()
             candidates = set()
-            # Explicit self handles from config
             for h in (account.self_handles or []):
                 if isinstance(h, str) and h.strip():
                     candidates.add(h.strip().lstrip('@').lower())
-            # Runtime-detected handle from UI
             if getattr(browser_manager, 'logged_in_handle', None):
                 candidates.add(str(browser_manager.logged_in_handle).strip().lstrip('@').lower())
-            # Heuristic fallback: account_id (in case user set it to the handle)
             if isinstance(account.account_id, str) and account.account_id.strip():
                 candidates.add(account.account_id.strip().lstrip('@').lower())
             return handle in candidates and handle != ""
@@ -73,25 +66,21 @@ class TwitterOrchestrator:
                             else self.engagement_decision_cfg.get('enabled', False))
         use_sentiment = (acc_ac.use_sentiment_in_decision if (acc_ac and acc_ac.use_sentiment_in_decision is not None)
                          else self.engagement_decision_cfg.get('use_sentiment', True))
-        # Thresholds: per-account overrides > global cfg > defaults
         ed_thr = (self.engagement_decision_cfg.get('thresholds') or {}) if isinstance(self.engagement_decision_cfg, dict) else {}
         quote_min = (acc_ac.decision_quote_min if (acc_ac and acc_ac.decision_quote_min is not None) else float(ed_thr.get('quote_min', 0.75)))
         retweet_min = (acc_ac.decision_retweet_min if (acc_ac and acc_ac.decision_retweet_min is not None) else float(ed_thr.get('retweet_min', 0.5)))
         repost_min = (acc_ac.decision_repost_min if (acc_ac and acc_ac.decision_repost_min is not None) else float(ed_thr.get('repost_min', 0.35)))
         if not decision_enabled:
             return (acc_ac.competitor_post_interaction_type if acc_ac else 'repost')
-        # Try structured analysis first
         structured = await analyzer.analyze_tweet_structured(tweet, keywords=account.target_keywords)
         if structured and isinstance(structured, dict) and 'recommended_action' in structured:
             rel = float(structured.get('relevance', 0.0) or 0.0)
             sentiment = str(structured.get('sentiment', 'neutral') or 'neutral').lower()
             rec = str(structured.get('recommended_action')).lower()
-            # Apply minimal guardrails based on thresholds
             if rel < repost_min:
                 return 'like'
             if rec in ('quote_tweet', 'retweet', 'repost', 'like'):
                 return rec
-        # Fallback: Compute relevance and optionally sentiment
         rel = await analyzer.score_relevance(tweet, keywords=account.target_keywords)
         sentiment = 'neutral'
         if use_sentiment:
@@ -99,7 +88,6 @@ class TwitterOrchestrator:
                 sentiment = await analyzer.classify_sentiment(tweet)
             except Exception:
                 sentiment = 'neutral'
-        # Simple heuristic mapping
         if rel >= quote_min and sentiment in ('positive', 'neutral'):
             return 'quote_tweet'
         if rel >= retweet_min and sentiment in ('positive', 'neutral'):
@@ -111,10 +99,8 @@ class TwitterOrchestrator:
     async def _process_account(self, account_dict: dict):
         """Processes tasks for a single Twitter account."""
         
-        # Normalize legacy override keys to current AccountConfig fields
         def _normalize_account_config(d: dict) -> dict:
-            normalized = dict(d)  # shallow copy
-            # Map legacy override fields if the new ones are missing
+            normalized = dict(d)
             if 'target_keywords' not in normalized and 'target_keywords_override' in normalized:
                 normalized['target_keywords'] = normalized.get('target_keywords_override')
             if 'competitor_profiles' not in normalized and 'competitor_profiles_override' in normalized:
@@ -125,23 +111,14 @@ class TwitterOrchestrator:
                 normalized['research_paper_sites'] = normalized.get('research_paper_sites_override')
             if 'action_config' not in normalized and 'action_config_override' in normalized:
                 normalized['action_config'] = normalized.get('action_config_override')
-            # Keep llm_settings_override as-is (same field name in model)
             return normalized
 
         account_dict = _normalize_account_config(account_dict)
 
-        # Create AccountConfig Pydantic model from the dictionary
         try:
-            # A simple way to map, assuming keys in dict match model fields or are handled by default values
-            # account_config_data = {k: account_dict.get(k) for k in AccountConfig.model_fields.keys() if account_dict.get(k) is not None}
-            # if 'cookies' in account_dict and isinstance(account_dict['cookies'], str): # If 'cookies' is a file path string
-            #     account_config_data['cookie_file_path'] = account_dict['cookies']
-            #     if 'cookies' in account_config_data: del account_config_data['cookies'] # Avoid conflict if model expects List[AccountCookie]
+            account = AccountConfig.model_validate(account_dict)
             
-            # Use Pydantic's parse_obj method for robust parsing from dict
-            account = AccountConfig.model_validate(account_dict) # Replaced AccountConfig(**account_dict) for better validation
-            
-        except Exception as e: # Catch Pydantic ValidationError specifically if needed
+        except Exception as e:
             logger.error(f"Failed to parse account configuration for {account_dict.get('account_id', 'UnknownAccount')}: {e}. Skipping account.")
             return
 
@@ -153,34 +130,26 @@ class TwitterOrchestrator:
         
         browser_manager = None
         try:
-            browser_manager = BrowserManager(account_config=account_dict) # Pass original dict for cookie path handling
+            browser_manager = BrowserManager(account_config=account_dict)
             llm_service = LLMService(config_loader=self.config_loader)
             
-            # Initialize feature modules with the current account's context
             scraper = TweetScraper(browser_manager, account_id=account.account_id)
-            publisher = TweetPublisher(browser_manager, llm_service, account) # Publisher needs AccountConfig model
-            engagement = TweetEngagement(browser_manager, account) # Engagement needs AccountConfig model
+            publisher = TweetPublisher(browser_manager, llm_service, account)
+            engagement = TweetEngagement(browser_manager, account)
             metrics = MetricsRecorder(account_id=account.account_id, config_loader=self.config_loader)
             metrics.mark_run_start()
 
-            # --- Define actions based on global and account-specific settings ---
-            automation_settings = self.global_settings.get('twitter_automation', {}) # Global settings for twitter_automation
+            automation_settings = self.global_settings.get('twitter_automation', {})
             
-            # Determine current ActionConfig: account's action_config > global default action_config
-            global_action_config_dict = automation_settings.get('action_config', {}) # Global default action_config
-            current_action_config = account.action_config or ActionConfig(**global_action_config_dict) # account.action_config is now the primary source if it exists
+            global_action_config_dict = automation_settings.get('action_config', {})
+            current_action_config = account.action_config or ActionConfig(**global_action_config_dict)
 
-            # Initialize TweetAnalyzer
             analyzer = TweetAnalyzer(llm_service, account_config=account)
 
-            # Determine LLM settings for different actions:
-            # Priority: Account's general LLM override -> Action-specific LLM settings from current_action_config
             llm_for_post = account.llm_settings_override or current_action_config.llm_settings_for_post
             llm_for_reply = account.llm_settings_override or current_action_config.llm_settings_for_reply
             llm_for_thread_analysis = account.llm_settings_override or current_action_config.llm_settings_for_thread_analysis
             
-            # Action 1: Scrape competitor profiles and generate/post new tweets
-            # Content sources are now directly from the account config, defaulting to empty lists if not provided.
             competitor_profiles_for_account = account.competitor_profiles
             
             if current_action_config.enable_competitor_reposts and competitor_profiles_for_account:
@@ -198,7 +167,6 @@ class TwitterOrchestrator:
                     for scraped_tweet in tweets_from_profile:
                         if posts_made_this_profile >= current_action_config.max_posts_per_competitor_run:
                             break
-                        # Optional relevance filter (settings-driven)
                         try:
                             acc_ac = account.action_config
                             enable_rel = (acc_ac.enable_relevance_filter_competitor_reposts if (acc_ac and acc_ac.enable_relevance_filter_competitor_reposts is not None)
@@ -272,7 +240,6 @@ class TwitterOrchestrator:
                                 tweet_text=scraped_tweet.text_content
                             )
                             logger.info(f"[{account.account_id}] Attempting to quote tweet {scraped_tweet.tweet_id} with generated text.")
-                            # LLM settings for quote tweets could be distinct if added to ActionConfig, for now using llm_for_post
                             interaction_success = await publisher.retweet_tweet(scraped_tweet, 
                                                                                 quote_text_prompt_or_direct=quote_prompt, 
                                                                                 llm_settings_for_quote=llm_for_post)
@@ -285,7 +252,7 @@ class TwitterOrchestrator:
 
                         if interaction_success:
                             self.file_handler.save_processed_action_key(action_key, timestamp=datetime.now().isoformat())
-                            self.processed_action_keys.add(action_key) # Add to in-memory set for current run
+                            self.processed_action_keys.add(action_key)
                             if interaction_type != 'like':
                                 posts_made_this_profile += 1
                             await asyncio.sleep(random.uniform(current_action_config.min_delay_between_actions_seconds, current_action_config.max_delay_between_actions_seconds))
@@ -296,7 +263,6 @@ class TwitterOrchestrator:
             elif current_action_config.enable_competitor_reposts:
                  logger.info(f"[{account.account_id}] Competitor reposts enabled, but no competitor profiles configured for this account.")
 
-            # Action 1.5: Engage with posts inside a configured Community
             if (
                 current_action_config.enable_community_engagement
                 and account.community_id
@@ -304,7 +270,6 @@ class TwitterOrchestrator:
                 try:
                     community_url = f"https://x.com/i/communities/{account.community_id}"
                     logger.info(f"[{account.account_id}] Scraping community timeline: {community_url}")
-                    # Scrape more than we plan to act on so we can filter
                     to_scrape = max(10, current_action_config.max_community_engagements_per_run * 4)
                     community_tweets = await asyncio.to_thread(
                         scraper.scrape_tweets_from_url,
@@ -320,11 +285,6 @@ class TwitterOrchestrator:
                         if total_community_actions >= current_action_config.max_community_engagements_per_run:
                             break
 
-                        # Avoid re-processing the same tweet for the same action
-                        # We'll create an action key per decided action below.
-
-                        # Decide how to engage (reuse competitor decision logic + thresholds)
-                        # Skip own posts entirely in the community
                         if ct.user_handle and self._is_own_tweet(ct.user_handle, account, browser_manager):
                             logger.info(f"[{account.account_id}] Skipping own community post {ct.tweet_id} ({ct.user_handle}).")
                             try:
@@ -336,9 +296,7 @@ class TwitterOrchestrator:
                             continue
 
                         decided_action = await self._decide_competitor_action(analyzer, ct, account)
-                        # Map 'repost' to 'retweet' for community (we do not synthesize new standalone posts here)
                         if decided_action == 'repost' or decided_action == 'quote_tweet':
-                            # For community, collapse to a simple retweet action
                             decided_action = 'retweet'
 
                         interaction_success = False
@@ -371,17 +329,14 @@ class TwitterOrchestrator:
                                 self.processed_action_keys.add(action_key)
                                 total_community_actions += 1
 
-                        # Optional: Replies to community posts (independent gate and cap)
                         if (
                             current_action_config.enable_community_replies
                             and replies_made_in_community < current_action_config.max_community_replies_per_run
                         ):
                             reply_key = f"community_reply_{account.account_id}_{ct.tweet_id}"
                             if reply_key in self.processed_action_keys:
-                                # Already replied to this post in past runs
                                 pass
                             else:
-                                # Respect recency window if configured
                                 try:
                                     hours_limit = current_action_config.community_reply_only_recent_tweets_hours
                                     if hours_limit and ct.created_at:
@@ -391,10 +346,8 @@ class TwitterOrchestrator:
                                             logger.debug(f"[{account.account_id}] Skipping community reply for {ct.tweet_id}, age {age_hours:.1f}h > {hours_limit}h")
                                             raise Exception("skip_reply_due_to_age")
                                 except Exception:
-                                    # Skip on explicit age failure; do not treat as error
                                     pass
                                 else:
-                                    # Do not reply to own posts
                                     if ct.user_handle and self._is_own_tweet(ct.user_handle, account, browser_manager):
                                         logger.info(f"[{account.account_id}] Skipping own community post {ct.tweet_id} for reply.")
                                         try:
@@ -404,7 +357,6 @@ class TwitterOrchestrator:
                                         except Exception:
                                             pass
                                         continue
-                                    # Generate a concise reply
                                     reply_prompt = (
                                         f"Write a concise, natural reply under 270 characters. Avoid hashtags, links, emojis.\n\n"
                                         f"Original post by @{ct.user_handle or 'user'}:\n\"{ct.text_content}\"\n\nYour reply:"
@@ -428,7 +380,6 @@ class TwitterOrchestrator:
                                             replies_made_in_community += 1
                                             total_community_actions += 1
 
-                        # Backoff between actions to be human-like
                         if total_community_actions >= current_action_config.max_community_engagements_per_run:
                             break
                         await asyncio.sleep(random.uniform(current_action_config.min_delay_between_actions_seconds, current_action_config.max_delay_between_actions_seconds))
@@ -437,17 +388,15 @@ class TwitterOrchestrator:
                     logger.error(f"[{account.account_id}] Failed during community engagement: {e}", exc_info=True)
                     metrics.increment('errors')
 
-            # Action 2: Scrape keywords and reply
             target_keywords_for_account = account.target_keywords
             if current_action_config.enable_keyword_replies and target_keywords_for_account:
                 logger.info(f"[{account.account_id}] Starting keyword scraping and replying for {len(target_keywords_for_account)} keywords.")
                 for keyword in target_keywords_for_account:
                     logger.info(f"[{account.account_id}] Processing keyword for replies: '{keyword}'")
-                    # Scrape tweets for the keyword
                     tweets_for_keyword = await asyncio.to_thread(
                         scraper.scrape_tweets_by_keyword,
                         keyword,
-                        max_tweets=current_action_config.max_replies_per_keyword_run * 2 # Get more to filter
+                        max_tweets=current_action_config.max_replies_per_keyword_run * 2
                     )
                     
                     replies_made_this_keyword = 0
@@ -471,14 +420,12 @@ class TwitterOrchestrator:
                                 logger.info(f"[{account.account_id}] Skipping old tweet {scraped_tweet_to_reply.tweet_id} (age: {tweet_age_hours:.1f}h > limit: {current_action_config.reply_only_to_recent_tweets_hours}h).")
                                 continue
                         
-                        # Thread Analysis for context before replying (optional, could make reply more relevant)
                         if scraped_tweet_to_reply.is_thread_candidate and current_action_config.enable_thread_analysis:
                             logger.info(f"[{account.account_id}] Analyzing thread candidacy for reply target tweet {scraped_tweet_to_reply.tweet_id}...")
                             is_confirmed = await analyzer.check_if_thread_with_llm(scraped_tweet_to_reply, custom_llm_settings=llm_for_thread_analysis)
                             scraped_tweet_to_reply.is_confirmed_thread = is_confirmed
                             logger.info(f"[{account.account_id}] Thread analysis for reply target {scraped_tweet_to_reply.tweet_id}: {is_confirmed}")
 
-                        # Generate reply text (explicitly constrain length and style)
                         reply_prompt_context = (
                             "This tweet is part of a thread." if scraped_tweet_to_reply.is_confirmed_thread else "This is a standalone tweet."
                         )
@@ -501,10 +448,8 @@ class TwitterOrchestrator:
                         if not generated_reply_text:
                             logger.error(f"[{account.account_id}] Failed to generate reply text for tweet {scraped_tweet_to_reply.tweet_id}. Skipping.")
                             continue
-                        # Hard-cap reply length to 270 characters
                         generated_reply_text = (generated_reply_text or "")[:270].rstrip()
                         
-                        # Optional relevance filter for keyword replies
                         try:
                             acc_ac = account.action_config
                             enable_rel_reply = (acc_ac.enable_relevance_filter_keyword_replies if (acc_ac and acc_ac.enable_relevance_filter_keyword_replies is not None)
@@ -534,12 +479,10 @@ class TwitterOrchestrator:
                             await asyncio.sleep(random.uniform(current_action_config.min_delay_between_actions_seconds, current_action_config.max_delay_between_actions_seconds))
                         else:
                             logger.error(f"[{account.account_id}] Failed to post reply to tweet {scraped_tweet_to_reply.tweet_id}.")
-                            # Optionally, add to a temporary blocklist for this session to avoid retrying immediately
                     logger.info(f"[{account.account_id}] Finished processing keyword '{keyword}' for replies.")
             elif current_action_config.enable_keyword_replies:
                 logger.info(f"[{account.account_id}] Keyword replies enabled, but no target keywords configured for this account.")
 
-            # Action 2b: Retweet tweets from keywords
             if getattr(current_action_config, 'enable_keyword_retweets', False) and target_keywords_for_account:
                 logger.info(f"[{account.account_id}] Starting keyword-based retweets for {len(target_keywords_for_account)} keywords.")
                 for keyword in target_keywords_for_account:
@@ -560,7 +503,6 @@ class TwitterOrchestrator:
                                 f"{tweet_candidate.tweet_id}. Skipping."
                             )
                             continue
-                        # Optional relevance filter: reuse likes filter settings if available
                         try:
                             acc_ac = account.action_config
                             enable_rel_like = (acc_ac.enable_relevance_filter_likes if (acc_ac and acc_ac.enable_relevance_filter_likes is not None)
@@ -573,7 +515,6 @@ class TwitterOrchestrator:
                                     continue
                         except Exception:
                             pass
-                        # Avoid retweeting own tweets
                         if tweet_candidate.user_handle and self._is_own_tweet(tweet_candidate.user_handle, account, browser_manager):
                             continue
                         interaction_success = await publisher.retweet_tweet(tweet_candidate)
@@ -591,7 +532,6 @@ class TwitterOrchestrator:
                 logger.info(f"[{account.account_id}] Finished keyword-based retweets.")
 
 
-            # Action 3: Scrape news/research sites and post summaries/links
             news_sites_for_account = account.news_sites
             research_sites_for_account = account.research_paper_sites
             if current_action_config.enable_content_curation_posts and (news_sites_for_account or research_sites_for_account):
@@ -600,9 +540,7 @@ class TwitterOrchestrator:
                 logger.info(f"[{account.account_id}] Content curation enabled, but no news/research sites configured for this account.")
 
 
-            # Action 4: Like tweets
             if current_action_config.enable_liking_tweets:
-                # Default to account target keywords if like list not configured
                 keywords_to_like = current_action_config.like_tweets_from_keywords or (account.target_keywords or [])
                 if keywords_to_like:
                     logger.info(f"[{account.account_id}] Starting to like tweets based on {len(keywords_to_like)} keywords.")
@@ -614,7 +552,7 @@ class TwitterOrchestrator:
                         tweets_to_potentially_like = await asyncio.to_thread(
                             scraper.scrape_tweets_by_keyword,
                             keyword,
-                            max_tweets=current_action_config.max_likes_per_run * 2 # Fetch more to have options
+                            max_tweets=current_action_config.max_likes_per_run * 2
                         )
                         for tweet_to_like in tweets_to_potentially_like:
                             if likes_done_this_run >= current_action_config.max_likes_per_run:
@@ -629,7 +567,6 @@ class TwitterOrchestrator:
                                 logger.info(f"[{account.account_id}] Skipping own tweet {tweet_to_like.tweet_id} for liking.")
                                 continue
 
-                            # Optional relevance filter for likes pipeline (settings-driven)
                             try:
                                 acc_ac = account.action_config
                                 enable_rel_like = (acc_ac.enable_relevance_filter_likes if (acc_ac and acc_ac.enable_relevance_filter_likes is not None)
@@ -652,7 +589,7 @@ class TwitterOrchestrator:
                                 self.file_handler.save_processed_action_key(action_key, timestamp=datetime.now().isoformat())
                                 self.processed_action_keys.add(action_key)
                                 likes_done_this_run += 1
-                                await asyncio.sleep(random.uniform(current_action_config.min_delay_between_actions_seconds / 2, current_action_config.max_delay_between_actions_seconds / 2)) # Shorter delay for likes
+                                await asyncio.sleep(random.uniform(current_action_config.min_delay_between_actions_seconds / 2, current_action_config.max_delay_between_actions_seconds / 2))
                                 metrics.increment('likes')
                             else:
                                 logger.warning(f"[{account.account_id}] Failed to like tweet {tweet_to_like.tweet_id}.")
@@ -669,24 +606,16 @@ class TwitterOrchestrator:
             logger.error(f"[{account.account_id or 'UnknownAccount'}] Unhandled error during account processing: {e}", exc_info=True)
         finally:
             if browser_manager:
-                # driver.quit() is a blocking, unbounded Selenium call — offload
-                # it so teardown never stalls the event loop (run_cycle drives
-                # this coroutine on the MCP server loop; SessionPool.close
-                # already does the same).
                 await asyncio.to_thread(browser_manager.close_driver)
             try:
                 metrics.mark_run_finish()
             except Exception:
                 pass
-            # Safely log account ID
             account_id_for_log = account_dict.get('account_id', 'UnknownAccount')
             if 'account' in locals() and hasattr(account, 'account_id'):
                 account_id_for_log = account.account_id
             logger.info(f"--- Finished processing for account: {account_id_for_log} ---")
-            # The delay_between_accounts_seconds will now apply after each account finishes,
-            # but accounts will start concurrently.
-            # If a delay *between starts* is needed, a different mechanism (e.g., semaphore with delays) is required.
-            await asyncio.sleep(self.global_settings.get('delay_between_accounts_seconds', 10)) # Reduced default for concurrent example
+            await asyncio.sleep(self.global_settings.get('delay_between_accounts_seconds', 10))
 
     async def run(self):
         logger.info("Twitter Orchestrator starting...")

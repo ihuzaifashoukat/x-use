@@ -28,8 +28,6 @@ def test_privileged_pr_labeler_is_main_only_and_never_runs_repository_code():
     assert 'run' not in step
     assert step['with'] == {'repo-token': '${{ github.token }}',
                             'configuration-path': '.github/labeler.yml', 'sync-labels': True}
-    # Neither checkout, local actions, artifacts nor shell execution belong in
-    # this write-token workflow. The action gets the base configuration by API.
     for configured_job in WORKFLOW['jobs'].values():
         for configured_step in configured_job['steps']:
             assert 'run' not in configured_step
@@ -48,8 +46,6 @@ def test_issue_triage_only_adds_a_fixed_label_and_preserves_contributor_content(
     assert re.fullmatch(r'actions/github-script@[0-9a-f]{40}', step['uses'])
     script = step['with']['script']
     assert '${{' not in script
-    # An allowlisted single API operation cannot comment, close, replace labels,
-    # interpret issue text, import a file, or execute a subprocess.
     assert re.fullmatch(
         r"await github\.rest\.issues\.addLabels\(\{\s*"
         r"owner: context\.repo\.owner,\s*repo: context\.repo\.repo,\s*"

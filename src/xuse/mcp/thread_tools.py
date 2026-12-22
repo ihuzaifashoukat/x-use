@@ -115,8 +115,6 @@ async def _check_media(post):
 
 async def _preflight(ctx, run):
     _check_account_backend(ctx, run["account"])
-    # Check all remaining files before the next external write, including files
-    # attached to later segments. Changed media needs a newly reviewed draft.
     for post in run["payload"]["posts"][len([s for s in run["segments"] if s["state"] == "confirmed"]):]:
         await _check_media(post)
 
@@ -173,8 +171,6 @@ async def _execute_run(ctx, store, run_id):
                 result = await actions.exec_post(ctx, run["account"], post["text"], **kwargs)
             url = _confirmed_url(result, run, parent)
         except BaseException as exc:
-            # Only a policy refusal *without* a reservation proves that the
-            # browser never wrote. Every other exception is an unknown outcome.
             known_unsent = isinstance(exc, PolicyError) and not getattr(exc, "action_id", None)
             error = _error(exc, "outcome_unknown")
             action_id = getattr(exc, "action_id", None) or (result.get("action_id") if isinstance(result, dict) else None)
@@ -280,8 +276,6 @@ def register_thread_tools(server, ctx):
         with store.execution_lock(run_id):
             run = store.cancel(run_id)
             if run["state"] == "cancelled":
-                # Durable revocation comes first; even a missing draft or failed
-                # draft update cannot make the run resumable again.
                 try:
                     ctx.draft_store.get(run["draft_id"])
                 except KeyError:

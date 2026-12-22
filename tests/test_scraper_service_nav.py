@@ -47,7 +47,6 @@ class TestNavigateFailure:
         scraper = scraper_env["make_scraper"](navigate_result=False)
         fake_tweet = MagicMock(name="ScrapedTweet")
         fake_tweet.tweet_id = "STALE_PAGE_TWEET"
-        # Even if the stale page would yield tweets, they must not be returned.
         monkeypatch.setattr(scraper_mod, "parse_tweet_card", lambda _card, _logger: fake_tweet)
 
         with caplog.at_level("ERROR", logger=scraper_mod.logger.name):

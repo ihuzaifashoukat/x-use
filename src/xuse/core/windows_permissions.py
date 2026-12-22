@@ -140,16 +140,12 @@ class _Api:
             for entry in self.acl_entries(acl):
                 if len(entry) < 16 or entry[0] not in (0, 1):
                     raise OSError("SQLite state DACL contains an unsupported ACE.")
-                # ACCESS_ALLOWED_ACE and ACCESS_DENIED_ACE contain a four-byte
-                # header, four-byte mask, then a variable-length SID.
                 if 16 + entry[9] * 4 != len(entry):
                     raise OSError("SQLite state DACL contains an invalid ACE.")
                 if entry[0] == 1:
                     continue
                 buffer = ctypes.create_string_buffer(entry)
                 trustee = self.sid_string(ctypes.byref(buffer, 8))
-                # OWNER RIGHTS applies only to the already verified object
-                # owner; pytest's private Windows temp directories use it.
                 if trustee not in allowed | {"S-1-3-0", "S-1-3-4"}:
                     raise OSError("SQLite state directory or sidecar grants access to other users.")
         finally:
@@ -187,8 +183,6 @@ def ensure_private_file(path):
         if not present.value or not acl.value:
             raise OSError("Private state DACL could not be constructed.")
         attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
-        # OPEN_ALWAYS never truncates. OPEN_REPARSE_POINT inspects the leaf
-        # itself; metadata and the ACL are inspected/changed through this handle.
         handle = api.kernel.CreateFileW(str(path), 0x60080, 0x7,
             ctypes.byref(attributes), 4, 0x200080, None)
         if handle == ctypes.c_void_p(-1).value:
@@ -239,7 +233,7 @@ def create_private_directory(path):
         attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
         if not api.kernel.CreateDirectoryW(str(path), ctypes.byref(attributes)):
             error = ctypes.get_last_error()
-            if error != 183:  # ERROR_ALREADY_EXISTS: inspect, never harden it.
+            if error != 183:
                 raise ctypes.WinError(error)
     finally:
         api.kernel.LocalFree(descriptor)

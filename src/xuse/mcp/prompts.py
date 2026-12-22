@@ -15,7 +15,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-MAX_REPLY_CHARS = 270  # mirrors executor.MAX_REPLY_CHARS, the hard clamp on replies
+MAX_REPLY_CHARS = 270
 
 GATES = """\
 Two gates protect this account. Do not work around either one.
@@ -39,7 +39,7 @@ def _default_account(ctx) -> str:
         for raw in ctx.config_loader.get_accounts_config():
             if isinstance(raw, dict) and raw.get("is_active", True) and raw.get("account_id"):
                 return raw["account_id"]
-    except Exception:  # pragma: no cover - defensive
+    except Exception:  # pragma: no cover
         logger.warning("Could not resolve a default account for a prompt.", exc_info=True)
     return ""
 

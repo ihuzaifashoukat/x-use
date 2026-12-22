@@ -27,8 +27,6 @@ import xuse.orchestrator as orchestrator_module
 from xuse.models import AccountConfig, ActionConfig, ScrapedTweet
 from xuse.orchestrator import TwitterOrchestrator
 
-# Every pipeline gate switched off so an "active" account flows straight
-# through _process_account without scraping/posting/sleeping per-action.
 ALL_PIPELINES_OFF = {
     "enable_competitor_reposts": False,
     "enable_keyword_replies": False,
@@ -126,7 +124,7 @@ class TestLegacyOverrideNormalization:
         orch = _bare_orchestrator()
         account_dict = {
             "account_id": "legacy_acc",
-            "is_active": False,  # early return before any browser/LLM work
+            "is_active": False,
             "target_keywords_override": ["ai", "ml"],
             "competitor_profiles_override": ["https://x.com/rival"],
             "news_sites_override": ["https://news.example.com"],
@@ -144,7 +142,6 @@ class TestLegacyOverrideNormalization:
         assert normalized["research_paper_sites"] == ["https://papers.example.com"]
         assert normalized["action_config"] == {"max_likes_per_run": 9}
 
-        # ...and the normalized dict validates into the model with those values.
         account = captured_results[0]
         assert account.target_keywords == ["ai", "ml"]
         assert len(account.competitor_profiles) == 1
@@ -183,7 +180,6 @@ class TestLegacyOverrideNormalization:
 
         asyncio.run(orch._process_account(account_dict))
 
-        # Same field name in the model: the normalizer must not rename or drop it.
         assert captured_inputs[0]["llm_settings_override"] == override
         account = captured_results[0]
         assert account.llm_settings_override.service_preference == "openai"
@@ -205,12 +201,9 @@ class TestLegacyOverrideNormalization:
     def test_invalid_account_config_returns_without_raising(self, model_validate_spy):
         captured_inputs, captured_results = model_validate_spy
         orch = _bare_orchestrator()
-        # Missing required account_id -> validation fails -> account skipped.
         asyncio.run(orch._process_account({"is_active": False, "target_keywords_override": ["x"]}))
 
-        # Normalization still ran before validation was attempted...
         assert captured_inputs[0]["target_keywords"] == ["x"]
-        # ...but no model was produced and no exception escaped.
         assert captured_results == []
 
 
@@ -235,10 +228,7 @@ class TestActionConfigPrecedence:
 
         asyncio.run(orch._process_account(account_dict))
 
-        # The global ActionConfig was never constructed: per-account config
-        # short-circuited the `or`, so the global max_likes_per_run=7 lost.
         assert calls == []
-        # The pipeline ran to completion and cleaned up its (fake) browser.
         fake_collaborators["BrowserManager"].return_value.close_driver.assert_called_once()
 
     def test_global_action_config_used_when_account_has_none(
@@ -257,8 +247,7 @@ class TestActionConfigPrecedence:
 
         assert calls == [global_action_config]
         effective = results[0]
-        assert effective.max_likes_per_run == 7  # from global settings
-        # Model defaults fill whatever the global config does not specify.
+        assert effective.max_likes_per_run == 7
         assert effective.min_delay_between_actions_seconds == 60
         assert effective.max_delay_between_actions_seconds == 180
 
@@ -305,7 +294,7 @@ class TestIsOwnTweet:
 
     def test_empty_handle_never_matches(self):
         account = AccountConfig(account_id="acct")
-        browser = SimpleNamespace()  # no logged_in_handle attribute at all
+        browser = SimpleNamespace()
         assert TwitterOrchestrator._is_own_tweet("", account, browser) is False
         assert TwitterOrchestrator._is_own_tweet(None, account, browser) is False
 

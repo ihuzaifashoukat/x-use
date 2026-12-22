@@ -89,8 +89,6 @@ def apply_cookies(driver: WebDriver, cookies: List[Dict[str, Any]], cookie_domai
         try:
             driver.get(cookie_domain_url)
         except Exception:
-            # Even a host-only cookie would otherwise be added to whichever
-            # unrelated page remained open after the failed navigation.
             raise WebDriverException("Cookie origin navigation failed; no cookies applied.") from None
 
     try:
@@ -103,22 +101,15 @@ def apply_cookies(driver: WebDriver, cookies: List[Dict[str, Any]], cookie_domai
     for cookie_dict in cookies:
         selenium_cookie: Dict[str, Any] = {}
 
-        # Normalize common export formats (e.g., from browser extensions)
-        # - "expirationDate" -> "expiry" (Selenium expects integer seconds)
-        # - map sameSite variants
-        # - strip unsupported fields
         for key, value in cookie_dict.items():
             if key in ('expiry', 'expires', 'expirationDate'):
                 try:
-                    # Many exports store float seconds; Selenium accepts int
                     selenium_cookie['expiry'] = int(value)
                 except Exception:
-                    # Ignore invalid expiry; Selenium treats it as a session cookie
                     pass
             elif key == 'httpOnly':
                 selenium_cookie['httpOnly'] = bool(value)
             elif key == 'sameSite':
-                # Accept common variants: Strict/Lax/None or "no_restriction" -> "None"
                 try:
                     s = str(value).strip().lower()
                 except Exception:
@@ -130,16 +121,13 @@ def apply_cookies(driver: WebDriver, cookies: List[Dict[str, Any]], cookie_domai
                     mapped = 'Lax'
                 elif s == 'strict':
                     mapped = 'Strict'
-                # Only set if mapped to a valid Selenium value
                 if mapped:
                     selenium_cookie['sameSite'] = mapped
             elif key in ['name', 'value', 'path', 'domain', 'secure']:
                 selenium_cookie[key] = value
             else:
-                # Ignore extraneous keys like hostOnly, session, storeId, etc.
                 continue
 
-        # Domain normalization: if cookies were exported for twitter.com, remap to x.com
         dom = selenium_cookie.get('domain')
         if isinstance(dom, str) and dom.lstrip('.').lower() == 'twitter.com':
             selenium_cookie['domain'] = '.x.com' if dom.startswith('.') else 'x.com'
@@ -148,14 +136,7 @@ def apply_cookies(driver: WebDriver, cookies: List[Dict[str, Any]], cookie_domai
             try:
                 driver.add_cookie(selenium_cookie)
             except Exception as e:
-                # Driver errors can echo the submitted cookie payload. Do not
-                # place credential-bearing exception text in persistent logs.
                 logger.warning(
                     "Could not add a cookie (%s); check domain, sameSite, and expiry.",
                     type(e).__name__,
                 )
-
-    # NB: no driver.refresh() here. add_cookie takes effect immediately, and
-    # the caller (BrowserManager.get_driver) navigates to /home right after —
-    # that load already sends the cookies. The refresh was a redundant full
-    # page load on every cold start (3-4 visible reloads; live finding, v2.3).

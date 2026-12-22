@@ -113,10 +113,6 @@ def register_queue_tools(server, ctx: Ctx) -> None:
         if not final_text:
             raise ToolError("Post text must not be empty.")
         nb = _parse_not_before(not_before) if not_before else None
-        # Same text with different media or community is NOT the same post —
-        # the key must discriminate on the full payload. Keep this format
-        # byte-identical with exec_post in actions.py so the enqueue gate and
-        # the executor-side dedup agree.
         key_material = (final_text or "") + "|" + str(media or []) + "|" + str(community)
         dedup_key = f"post_{account_id}_{hashlib.sha1(key_material.encode('utf-8')).hexdigest()[:12]}"
         return _enqueue(ctx, account_id=account_id, action="post",

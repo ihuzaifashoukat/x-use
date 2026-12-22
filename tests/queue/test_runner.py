@@ -35,7 +35,6 @@ class RecordingExecutor:
     async def __call__(self, item):
         self.calls.append(item.queue_id)
         if item.dedup_key in self.failures:
-            # An explicit local preflight refusal permits bounded retry.
             error = RuntimeError(f"boom:{item.dedup_key}")
             error.reason = "cooldown"
             raise error
@@ -51,7 +50,7 @@ def make_runner(tmp_path, executor=None, config=None, already_done=None,
         executor or RecordingExecutor(),
         already_done=already_done,
         sleep_fn=sleep or FakeSleep(),
-        jitter_fn=lambda low, high: low,  # deterministic: always the minimum
+        jitter_fn=lambda low, high: low,
         now_fn=clock or Clock(),
     )
     return store, runner
@@ -94,7 +93,7 @@ async def test_sleeps_between_executions_not_after_last(tmp_path):
     for i in range(3):
         add(store, key=f"like_acc1_{i}")
     await runner.drain("acc1", 5)
-    assert sleep.slept == [90.0, 90.0]  # before items 2 and 3 only
+    assert sleep.slept == [90.0, 90.0]
 
 
 @pytest.mark.asyncio
@@ -116,8 +115,8 @@ async def test_daily_cap_stops_that_action_type_only(tmp_path):
     like2 = add(store, key="like_acc1_2")
     add(store, action="reply", key="reply_acc1_1")
     report = await runner.drain("acc1", 10)
-    assert report.succeeded == 2           # like1 + reply
-    assert report.skipped_cap == 1         # like2
+    assert report.succeeded == 2
+    assert report.skipped_cap == 1
     assert report.capped_actions == ["like"]
     assert store.get(like2.queue_id).status == "pending"
 
@@ -221,7 +220,7 @@ async def test_concurrent_drain_is_refused(tmp_path):
     store, runner = make_runner(tmp_path, executor=blocking_executor)
     item = add(store, key="like_acc1_t1")
     first = asyncio.create_task(runner.drain("acc1", 5))
-    await started.wait()  # first drain is inside the executor, holding the lock
+    await started.wait()
 
     second = await runner.drain("acc1", 5)
     assert second.already_running is True

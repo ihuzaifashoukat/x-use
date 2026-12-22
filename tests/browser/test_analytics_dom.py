@@ -15,7 +15,6 @@ class AnalyticsBrowser(XBrowser):
 
 
 def owner_nav(handle="owner"):
-    # FixtureApp.document already supplies the signed-in account switcher.
     return f'<a data-testid="AppTabBar_Profile_Link" href="/{handle}">Profile</a>'
 
 

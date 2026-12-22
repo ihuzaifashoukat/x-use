@@ -4,11 +4,9 @@ from typing import TYPE_CHECKING
 from selenium.common.exceptions import JavascriptException
 
 if TYPE_CHECKING:
-    # This avoids a runtime import if selenium is not installed when type checking,
-    # and helps with potential circular dependencies if WebDriver itself used logging.
     from selenium.webdriver.remote.webdriver import WebDriver
 
-logger = logging.getLogger(__name__) # Module-level logger
+logger = logging.getLogger(__name__)
 
 class Scroller:
     """
@@ -27,13 +25,13 @@ class Scroller:
         self.scroll_count: int = 0
         
         logger.debug("Scroller initialized.")
-        self.update_scroll_position() # Get initial position
+        self.update_scroll_position()
 
     def reset(self) -> None:
         """Resets scroll count and re-evaluates current scroll position."""
         logger.debug("Resetting scroller state.")
         self.scroll_count = 0
-        self.update_scroll_position() # Refresh current_position to actual browser state
+        self.update_scroll_position()
 
     def scroll_to_top(self) -> bool:
         """
@@ -97,11 +95,10 @@ class Scroller:
             if current_offset is not None:
                 self.current_position = int(current_offset)
             else:
-                # This case should be rare, but good to handle.
                 logger.warning("window.pageYOffset returned None. Scroll position not updated.")
         except JavascriptException as e:
             logger.warning(f"Could not update scroll position via JavaScript: {e}")
-        except TypeError as e: # If current_offset is not convertible to int
+        except TypeError as e:
             logger.warning(f"Could not convert scroll position to int: {current_offset}. Error: {e}")
 
 
@@ -128,7 +125,7 @@ class Scroller:
         except JavascriptException as e:
             logger.warning(f"Could not get page height: {e}")
             return 0
-        except TypeError as e: # If height is not convertible to int
+        except TypeError as e:
             logger.warning(f"Could not convert page height to int. Error: {e}")
             return 0
             
@@ -145,7 +142,7 @@ class Scroller:
         except JavascriptException as e:
             logger.warning(f"Could not get window height: {e}")
             return 0
-        except TypeError as e: # If height is not convertible to int
+        except TypeError as e:
             logger.warning(f"Could not convert window height to int. Error: {e}")
             return 0
 
@@ -175,14 +172,10 @@ class Scroller:
         page_height = self.get_page_height()
         window_height = self.get_window_height()
         
-        if page_height == 0: # Avoid issues if page_height couldn't be determined
+        if page_height == 0:
              logger.warning("Page height is zero, cannot accurately determine if at bottom.")
-             # If window_height is also 0, it's likely an uninitialized page.
-             # If window_height > 0 but page_height is 0, it's an odd state.
-             # Consider it not at bottom if page_height is 0 and window_height > 0.
-             return False if window_height > 0 else True # If both 0, effectively at bottom of "nothing"
+             return False if window_height > 0 else True
 
-        # The bottom is reached if current scroll position + window height >= page height
         at_bottom = (current_pos + window_height) >= (page_height - threshold_px)
         logger.debug(
             f"Is at bottom check (threshold {threshold_px}px): {at_bottom} "
@@ -210,104 +203,31 @@ class Scroller:
         logger.debug("Attempting to scroll page down by a portion of window height.")
         last_position = self.get_current_scroll_position()
         
-        if self.is_at_bottom(threshold_px=10): # Check if already near bottom
+        if self.is_at_bottom(threshold_px=10):
             logger.info("Already at the bottom of the page. No further scroll.")
             return False
 
         window_height = self.get_window_height()
         if window_height == 0:
             logger.warning("Window height is 0, cannot determine scroll increment. Attempting small scroll.")
-            scroll_amount = 500 # Default small scroll
+            scroll_amount = 500
         else:
             scroll_amount = int(window_height * scroll_increment_ratio)
         
         if not self.scroll_by(scroll_amount):
             logger.warning("scroll_by returned False, indicating an error during scrolling.")
-            return False # Error during scroll_by
+            return False
 
         self.increment_scroll_count()
         new_position = self.get_current_scroll_position()
 
         if new_position == last_position:
-            # If position didn't change, we are likely at the true bottom or stuck.
-            # Double check with is_at_bottom as scroll_by might not move if already at max scroll.
             if self.is_at_bottom(threshold_px=10):
                  logger.info(f"Scrolled, but position unchanged ({new_position}px) and confirmed at bottom. End of scroll.")
                  return False
             else:
                  logger.warning(f"Scrolled, but position unchanged ({new_position}px) and NOT at bottom. Possible issue or very short page.")
-                 # This could be a stuck page or a page shorter than the scroll increment.
-                 # For scraper, this might still mean "no new content via this scroll".
-                 return False # Treat as no effective scroll
+                 return False
         
         logger.debug(f"Page scrolled from {last_position}px to {new_position}px.")
         return True
-
-
-# Example usage (requires a running WebDriver and a webpage loaded):
-# if __name__ == '__main__':
-#     # This setup is illustrative. You'd need to have Selenium and a WebDriver (e.g., chromedriver) installed.
-#     from selenium import webdriver
-#     from selenium.webdriver.chrome.service import Service as ChromeService
-#     from webdriver_manager.chrome import ChromeDriverManager
-    
-#     # Basic logger setup for testing this module directly
-#     logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-#     logger.info("Running Scroller direct test...")
-
-#     driver = None
-#     try:
-#         # driver = webdriver.Chrome(service=ChromeService(ChromeDriverManager().install()))
-#         # For a simpler test, assume driver is available or mock it.
-#         # This example won't run without a valid driver.
-#         # driver.get("https://python.org") # Load a page with scrollbars
-#         # time.sleep(2) # Allow page to load
-
-#         # Mock driver for demonstration if actual driver setup is too complex for this snippet
-#         class MockDriver:
-#             def execute_script(self, script):
-#                 logger.debug(f"MockDriver executing: {script}")
-#                 if "window.pageYOffset" in script: return getattr(self, "_mock_pos", 0)
-#                 if "document.body.scrollHeight" in script: return getattr(self, "_mock_page_h", 2000)
-#                 if "window.innerHeight" in script: return getattr(self, "_mock_win_h", 800)
-#                 if "window.scrollTo(0, 0)" in script: self._mock_pos = 0
-#                 if "window.scrollTo(0, document.body.scrollHeight)" in script: self._mock_pos = getattr(self, "_mock_page_h", 2000) - getattr(self, "_mock_win_h", 800)
-#                 if "window.scrollBy" in script:
-#                     pixels = int(script.split(',')[1].replace(');','').strip())
-#                     self._mock_pos = getattr(self, "_mock_pos", 0) + pixels
-#                 return None
-#             _mock_pos = 0
-#             _mock_page_h = 2000
-#             _mock_win_h = 800
-
-#         driver = MockDriver() # Use mock driver
-#         scroller = Scroller(driver)
-
-#         logger.info(f"Initial scroll position: {scroller.get_current_scroll_position()}")
-#         logger.info(f"Page height: {scroller.get_page_height()}")
-#         logger.info(f"Window height: {scroller.get_window_height()}")
-#         logger.info(f"Is at top? {scroller.is_at_top()}")
-#         logger.info(f"Is at bottom? {scroller.is_at_bottom()}")
-
-#         scroller.scroll_by(200)
-#         logger.info(f"Scroll position after scrolling by 200: {scroller.get_current_scroll_position()}")
-
-#         scroller.scroll_to_bottom()
-#         logger.info(f"Scroll position after scrolling to bottom: {scroller.get_current_scroll_position()}")
-#         logger.info(f"Is at bottom? {scroller.is_at_bottom()}")
-        
-#         scroller.scroll_to_top()
-#         logger.info(f"Scroll position after scrolling to top: {scroller.get_current_scroll_position()}")
-#         logger.info(f"Is at top? {scroller.is_at_top()}")
-
-#         scroller.increment_scroll_count()
-#         logger.info(f"Scroll count: {scroller.scroll_count}")
-#         scroller.reset()
-#         logger.info(f"Scroll count after reset: {scroller.scroll_count}")
-
-#     except Exception as e:
-#         logger.error(f"An error occurred during Scroller test: {e}", exc_info=True)
-#     finally:
-#         # if driver and not isinstance(driver, MockDriver):
-#         #     driver.quit()
-#         logger.info("Scroller direct test finished.")

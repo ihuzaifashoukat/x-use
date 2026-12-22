@@ -88,8 +88,6 @@ def test_anonymous_driver_mode_never_loads_cookies_or_x(make_config_loader, tmp_
     assert driver.quit_called
 
 
-# -- unresponsive driver replacement ----------------------------------------
-
 
 def test_get_driver_quits_unresponsive_driver_before_replacing(make_config_loader, tmp_path, monkeypatch):
     manager = make_manager(make_config_loader, tmp_path)
@@ -104,8 +102,6 @@ def test_get_driver_quits_unresponsive_driver_before_replacing(make_config_loade
     assert driver is new_driver
     assert manager.driver is new_driver
 
-
-# -- cookie file shape validation --------------------------------------------
 
 
 def test_load_cookies_from_file_rejects_dict_shape(tmp_path):
@@ -146,8 +142,6 @@ def test_dict_shaped_cookie_file_does_not_crash_get_driver(make_config_loader, t
     manager.close_driver()
     assert driver.quit_called is True
 
-
-# -- proxy pool resolution ----------------------------------------------------
 
 
 def test_opt_in_strict_quit_retains_driver_for_cleanup_retry(make_config_loader, tmp_path):

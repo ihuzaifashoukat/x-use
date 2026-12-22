@@ -72,8 +72,6 @@ class AnalyticsMixin:
             await asyncio.sleep(0.1)
 
     async def _analytics_owner(self) -> str:
-        # Observed owner navigation is distinct from profile links in posts or
-        # menus. Presence of a signed-in account switcher is also required.
         await self._analytics_wait_one(self.page.locator('[data-testid="SideNav_AccountSwitcher_Button"]'))
         link = await self._analytics_wait_one(self.page.locator('[data-testid="AppTabBar_Profile_Link"]'))
         handle = _profile_handle(await link.get_attribute("href"))
@@ -113,9 +111,6 @@ class AnalyticsMixin:
         try:
             await self.check_blocked()
         except BrowserBlocked as exc:
-            # A PIN gates encrypted inbox reads, not owner analytics. Leave
-            # only the observed inbox recovery route; durable policy retains
-            # its pause and all non-PIN blocks still stop navigation.
             current = urlsplit(self.page.url)
             if exc.reason != "pin_required" or current.scheme != "https" or current.netloc != "x.com" or current.path != "/i/chat/pin/recovery":
                 raise
@@ -128,8 +123,6 @@ class AnalyticsMixin:
                 raise BrowserActionError("profile_mismatch")
             button = await self._analytics_wait_one(self.page.get_by_role("button", name="Analytics", exact=True))
             await button.click()
-            # Wait for SPA route change, then only recognize the evidenced
-            # paywall. A different eligible route is explicitly unsupported.
             deadline = asyncio.get_running_loop().time() + self.analytics_timeout_ms / 1000
             while self.page.url.rstrip("/") == _STUDIO_URL:
                 await self.check_blocked()
@@ -143,8 +136,6 @@ class AnalyticsMixin:
         if await self._analytics_owner() != owner:
             raise BrowserActionError("profile_mismatch")
         if self.page.url.rstrip("/") == _PAYWALL_URL:
-            # Route change precedes hydration. An absent shell never proves
-            # Premium is required; wait for the observed primary UI first.
             deadline = asyncio.get_running_loop().time() + self.analytics_timeout_ms / 1000
             while True:
                 await self.check_blocked()

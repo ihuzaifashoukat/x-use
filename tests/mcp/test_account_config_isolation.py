@@ -178,7 +178,6 @@ async def test_committed_tool_change_still_closes_old_session_after_caller_cance
         entry.lock.release()
         test_owns_lock = False
         await asyncio.wait_for(closed.wait(), 5)
-        # Closure must finish on its own, before the test's shutdown cleanup.
         await asyncio.wait_for(asyncio.shield(retained_close), 5)
         assert pool.entry_for("a") is None
         disk = json.loads(loader.accounts_file.read_text(encoding="utf-8"))

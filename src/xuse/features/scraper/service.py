@@ -11,7 +11,6 @@ from selenium.common.exceptions import TimeoutException, StaleElementReferenceEx
 from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.common.action_chains import ActionChains
 
-# Adjust import paths
 try:
     from ...core.browser_manager import BrowserManager
     from ...core.config_loader import ConfigLoader
@@ -39,11 +38,11 @@ logger = logging.getLogger(__name__)
 class TweetScraper:
     def __init__(self, browser_manager: BrowserManager, account_id: Optional[str] = None):
         self.browser_manager = browser_manager
-        self.driver = self.browser_manager.get_driver()  # Ensure driver is initialized
+        self.driver = self.browser_manager.get_driver()
         self.actions = ActionChains(self.driver)
-        self.config_loader = browser_manager.config_loader  # Reuse config loader
-        self.scroller = Scroller(self.driver)  # Initialize scroller
-        self.account_id = account_id  # For logging or account-specific actions
+        self.config_loader = browser_manager.config_loader
+        self.scroller = Scroller(self.driver)
+        self.account_id = account_id
 
         self.scrape_settings = self.config_loader.get_twitter_automation_setting("scraper_config", {})
         self.default_max_tweets = (
@@ -66,7 +65,7 @@ class TweetScraper:
     def scrape_tweets_from_url(
         self,
         url: str,
-        search_type: str,  # e.g., "keyword", "profile", "hashtag"
+        search_type: str,
         max_tweets: Optional[int] = None,
         stop_if_no_new_tweets_count: Optional[int] = None,
     ) -> List[ScrapedTweet]:
@@ -82,8 +81,6 @@ class TweetScraper:
             max_tweets,
         )
         if not self.browser_manager.navigate_to(url):
-            # Never scrape whatever page the driver happens to be on: those
-            # tweets would be attributed to a URL they did not come from.
             logger.error(
                 "Navigation to %s failed; aborting scrape to avoid returning stale-page tweets.",
                 url,
@@ -184,8 +181,6 @@ class TweetScraper:
         return scraped_tweets
 
     def scrape_tweets_by_keyword(self, keyword: str, max_tweets: Optional[int] = None) -> List[ScrapedTweet]:
-        # Fully encode the keyword: '&', '#', '+', quotes etc. would otherwise
-        # corrupt the query string.
         search_url = f"https://x.com/search?q={quote_plus(keyword)}&f=live"
         return self.scrape_tweets_from_url(search_url, "keyword", max_tweets)
 
@@ -199,6 +194,5 @@ class TweetScraper:
 
 
 if __name__ == "__main__":
-    # The interactive example runner previously in the monolith can be re-added here if desired.
     logger.info("Run the scraper via your application entrypoint or integrate into tests.")
 

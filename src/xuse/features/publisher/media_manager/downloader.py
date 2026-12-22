@@ -12,9 +12,8 @@ from urllib.parse import urlsplit
 import requests
 
 try:
-    # Optional import to avoid hard dependency for non-Selenium contexts
     from xuse.core.browser_manager import BrowserManager  # type: ignore
-except Exception:  # pragma: no cover - optional path
+except Exception:  # pragma: no cover
     BrowserManager = None  # type: ignore
 
 logger = logging.getLogger(__name__)
@@ -46,8 +45,6 @@ _WINDOWS_DEVICE_NAME = re.compile(r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)
 
 def _safe_filename(filename: str) -> str:
     """Keep only a safe filename component from an untrusted response header."""
-    # Treat both separator styles as paths on every platform. This prevents a
-    # Windows path from being interpreted as a filename on POSIX and vice versa.
     filename = unquote(str(filename)).replace("\\", "/").rsplit("/", 1)[-1]
     filename = _UNSAFE_FILENAME_CHARS.sub("_", filename).strip().rstrip(" .")
     if not filename or filename in (".", ".."):
@@ -81,7 +78,6 @@ def _build_requests_context(
 
     kwargs: Dict[str, Any] = {"headers": headers}
 
-    # Proxies
     if browser_manager and getattr(browser_manager, "effective_proxy", None):
         proxy = browser_manager.effective_proxy
         kwargs["proxies"] = {"http": proxy, "https": proxy}
@@ -92,8 +88,6 @@ def _build_requests_context(
 def _new_requests_session() -> requests.Session:
     """Create a request session that cannot acquire ambient netrc credentials."""
     session = requests.Session()
-    # requests otherwise consults environment proxy/netrc configuration. The
-    # caller supplies the configured proxy explicitly through _build_requests_context.
     session.trust_env = False
     return session
 
@@ -111,7 +105,6 @@ def _derive_filename(url: str, response: requests.Response) -> str:
     base_name = os.path.basename(parsed.path)
     if base_name:
         base_name = unquote(base_name)
-    # Prefer Content-Disposition filename when present
     cd = response.headers.get("content-disposition")
     if cd and "filename=" in cd:
         try:
@@ -152,10 +145,9 @@ def _ensure_unique_path(dirpath: str, filename: str) -> str:
 def _validate_content_type(response: requests.Response) -> Tuple[bool, Optional[str]]:
     ctype = response.headers.get("content-type", "").split(";")[0].strip()
     if not ctype:
-        return True, None  # unknown, allow
+        return True, None
     if ctype in ALLOWED_CONTENT_TYPES:
         return True, None
-    # Allow some generic types too
     if ctype.startswith("image/") or ctype.startswith("video/"):
         return True, None
     if ctype in ("application/octet-stream",):
@@ -189,8 +181,6 @@ def download_with_retries(
         for attempt in range(max_retries + 1):
             try:
                 logger.info("Downloading public media from %s (attempt %s)", _safe_url_host(url), attempt + 1)
-                # Retain the metadata probe, but never use its length to validate
-                # the GET body: redirects/variants can change it between requests.
                 head_resp = None
                 try:
                     head_resp = session.head(url, allow_redirects=True, timeout=timeout, **req_ctx)
@@ -202,7 +192,6 @@ def download_with_retries(
 
                 with session.get(url, stream=True, timeout=timeout, allow_redirects=True, **req_ctx) as resp:
                     if not resp.ok:
-                        # Carry the response so retry policy distinguishes 404/403 from 5xx.
                         raise requests.HTTPError(f"HTTP {resp.status_code} for {_safe_url_host(url)}", response=resp)
                     ok, bad_type = _validate_content_type(resp)
                     if not ok:
@@ -223,8 +212,6 @@ def download_with_retries(
                                 if chunk:
                                     f.write(chunk)
                                     bytes_written += len(chunk)
-                        # requests transparently decompresses supported encodings,
-                        # so compare only an unencoded GET response's own length.
                         content_encoding = resp.headers.get("content-encoding", "").strip().lower()
                         content_length = resp.headers.get("content-length", "")
                         if (content_encoding in ("", "identity") and content_length.isdigit()

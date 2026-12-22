@@ -11,7 +11,7 @@ import re
 import sqlite3
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -28,8 +28,6 @@ class PolicyError(ToolError):
 
 
 class SafetyStore:
-    # Inbox encryption has no bearing on these public/owner-visible reads.
-    # Unknown future operations remain denied until explicitly reviewed here.
     PIN_SAFE_READS = frozenset({"get_profile", "get_profile_context", "get_profile_posts",
         "get_profile_connections", "get_tweet", "get_thread", "search_tweets", "search_profile",
         "get_home_feed", "get_notifications", "get_account_analytics", "get_bookmarks"})
@@ -47,8 +45,6 @@ class SafetyStore:
             if kind not in self.caps or isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError("Safety daily caps must be nonnegative integers for known actions.")
             self.caps[kind] = value
-        # Opt-in for a development server process only. Keep the durable ledger,
-        # pauses and pacing shared with normal runs; never reset attempts.
         self.development_unlock_override = None
         override = os.environ.get("XUSE_DEV_UNLOCK_DAILY_CAP")
         if override is not None:
@@ -118,8 +114,6 @@ class SafetyStore:
                 """)
             connection.execute("BEGIN IMMEDIATE")
             if not self._ready:
-                # Additive migration for pre-3.1 ledgers, serialized with
-                # reservations so two initializing processes cannot race it.
                 columns = {row["name"] for row in connection.execute("PRAGMA table_info(action_refs)")}
                 if "queue_id" not in columns:
                     connection.execute("ALTER TABLE action_refs ADD COLUMN queue_id TEXT")
@@ -138,7 +132,7 @@ class SafetyStore:
         if recovery and kind != "read":
             raise PolicyError("Recovery probes must be read-only.")
         now = self.clock()
-        day_start = now - now % 86400  # UTC; survives local DST/time-zone changes.
+        day_start = now - now % 86400
         with self._db() as db:
             pause = db.execute("SELECT reason FROM pauses WHERE account=?", (account,)).fetchone()
             pin_read = kind == "read" and read_operation in self.PIN_SAFE_READS
@@ -174,7 +168,6 @@ class SafetyStore:
             db.execute("UPDATE actions SET status=?,finished=? WHERE account=? AND action_id=?", (status, self.clock(), account, action_id))
 
     def pause(self, account, reason, *, preserve_manual=False):
-        # Store a bounded machine reason, never an exception/HTML/body.
         allowed = {"login_required", "challenge", "rate_limited", "account_locked", "pin_required", "session_expired", "manual_pause"}
         reason = reason if reason in allowed else "challenge"
         with self._db() as db:
@@ -213,9 +206,20 @@ class SafetyStore:
             db.execute("DELETE FROM pause_versions WHERE account=?", (account,))
             return True
 
-    def check_pause(self, account, *, read_operation=None):
+    def _pause_reason(self, account):
+        """Read the durable pause without the write lock and file checks that a ledger change needs."""
+        query = "SELECT reason FROM pauses WHERE account=?"
+        if self._ready:
+            try:
+                with closing(sqlite3.connect(Path(self.path).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)) as db:
+                    return db.execute(query, (account,)).fetchone()
+            except sqlite3.OperationalError:
+                pass
         with self._db() as db:
-            pause = db.execute("SELECT reason FROM pauses WHERE account=?", (account,)).fetchone()
+            return db.execute(query, (account,)).fetchone()
+
+    def check_pause(self, account, *, read_operation=None):
+        pause = self._pause_reason(account)
         if pause and not (pause[0] == "pin_required" and read_operation in self.PIN_SAFE_READS):
             raise PolicyError("Account actions are paused.", reason=pause[0])
 

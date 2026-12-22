@@ -14,7 +14,7 @@ from xuse.mcp.server import create_server
 from xuse.mcp.sessions import SessionError, SessionPool
 from xuse.mcp.drafts import DraftStore
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     FakeBrowserManager,
     FakeMetrics,
     accounts,
@@ -67,17 +67,17 @@ async def test_first_write_tool_cold_starts_then_reuses_warm_session(
     instances = []
     monkeypatch.setattr("xuse.mcp.actions.TweetPublisher", make_fake_publisher(instances))
 
-    assert browser_factory.created == []  # nothing started at server creation
+    assert browser_factory.created == []
 
     first = await call_tool(server, "post_tweet", {"account": "acc1", "text": "first post"})
     assert first["ok"] is True
-    assert len(browser_factory.created) == 1  # cold start happened exactly once
+    assert len(browser_factory.created) == 1
     assert browser_factory.created[0].driver_started is True
     assert list(pool.active_accounts) == ["acc1"]
 
     second = await call_tool(server, "post_tweet", {"account": "acc1", "text": "second post"})
     assert second["ok"] is True
-    assert len(browser_factory.created) == 1  # warm reuse — no new cold start
+    assert len(browser_factory.created) == 1
 
     await pool.close_all()
 
@@ -103,8 +103,8 @@ async def test_idle_session_is_reaped(config_loader, browser_factory):
     entry = await pool.acquire("acc1")
     assert "acc1" in list(pool.active_accounts)
 
-    entry.last_used = time.monotonic() - 100  # simulate a long-idle session
-    await asyncio.sleep(0.3)  # let the reaper run several iterations
+    entry.last_used = time.monotonic() - 100
+    await asyncio.sleep(0.3)
 
     assert "acc1" not in list(pool.active_accounts)
     assert browser_factory.created[0].closed is True
@@ -132,7 +132,7 @@ async def test_close_waits_for_in_flight_action(session_pool, browser_factory):
     drain may be using them)."""
     entry = await session_pool.acquire("acc1")
     manager = browser_factory.created[0]
-    async with entry.lock:  # simulate an in-flight tool action
+    async with entry.lock:
         close_task = asyncio.create_task(session_pool.close("acc1"))
         await asyncio.sleep(0.05)
         assert not close_task.done()
@@ -158,7 +158,7 @@ async def test_cold_start_timeout_closes_late_started_browser(config_loader):
                        browser_factory=slow_factory)
     with pytest.raises(SessionError, match="timed out"):
         await pool.acquire("acc1")
-    await asyncio.sleep(0.5)  # startup thread finishes (~0.2s), callback closes
+    await asyncio.sleep(0.5)
     assert started and started[0].driver_started is True
     assert started[0].closed is True
 

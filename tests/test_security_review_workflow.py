@@ -6,7 +6,6 @@ import yaml
 
 
 PATH = Path(__file__).resolve().parents[1] / ".github/workflows/security-review.yml"
-# BaseLoader preserves GitHub's `on` key and expression/boolean strings as data.
 WORKFLOW = yaml.load(PATH.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
 

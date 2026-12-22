@@ -38,13 +38,8 @@ def mask_url_userinfo(url: Optional[str]) -> Optional[str]:
     boundary = min([i for i in ends if i != -1], default=len(rest))
     authority, tail = rest[:boundary], rest[boundary:]
     if "@" in authority:
-        # Well-formed: userinfo is everything before the LAST '@' (RFC 3986).
         return f"{scheme}://***@{authority.rpartition('@')[2]}{tail}"
     if "@" in tail and ":" in authority:
-        # Malformed but accepted by validate_proxy_url: a raw '/' or space in
-        # the password pushed the '@' past the authority boundary, so what we
-        # sliced as `authority` is really a userinfo fragment ("user:pa") and
-        # the true host sits after the last '@'. Redact the whole span.
         return f"{scheme}://***@{rest.rpartition('@')[2]}"
     return text
 

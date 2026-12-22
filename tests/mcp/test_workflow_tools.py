@@ -58,7 +58,7 @@ def workflow_server(make_config_loader, tmp_path):
     ctx = SimpleNamespace(config_loader=loader, session_pool=Pool(), draft_mode=False,
                           draft_store=DraftStore(tmp_path / "drafts.jsonl"),
                           outreach_store=OutreachStore(tmp_path / "outreach.sqlite3"),
-                          safety_store=SafetyStore(tmp_path / "policy.sqlite3"))
+                          read_cache=None, safety_store=SafetyStore(tmp_path / "policy.sqlite3"))
     server = MCPServer("workflow-tests")
     register_workflow_tools(server, ctx)
     return server, ctx

@@ -36,8 +36,6 @@ def _check_parents(path):
 
 def private_state_file(path):
     path = Path(path)
-    # Keep '..' components while checking parents: normalizing them first
-    # could hide a linked ancestor that the caller's later open would follow.
     target = path if path.is_absolute() else Path.cwd() / path
     try:
         _check_parents(target)
@@ -102,7 +100,7 @@ def private_sqlite_file(path):
                 try:
                     verify_private_sqlite_path(sidecar, directory=False)
                 except FileNotFoundError:
-                    pass  # Another SQLite connection removed a private sidecar.
+                    pass
         return private_state_file(path)
     except (OSError, ValueError) as exc:
         raise PrivateStateError(

@@ -213,8 +213,6 @@ def build_driver(menu_items):
 
     audience_btn.click = reveal
     layers._routes[AUDIENCE_BTN_Q] = audience_btn
-    # `_click_element_safely` re-checks clickability of the found element via
-    # a self XPath on the driver.
     driver._routes["."] = audience_btn
     return driver, hovercard
 
@@ -230,14 +228,12 @@ class TestSelectCommunityIfConfigured:
         driver = FakeDriver()
         cfg = AccountConfig(account_id="a", post_to_community=True)
         assert select_community_if_configured(driver, cfg) is False
-        # The audience picker must not even open for a misconfigured account.
         assert AUDIENCE_BTN_Q not in driver.queries
 
     def test_id_based_selection_is_used_when_id_present(self):
         id_item = FakeItem("Totally Different Name", href="https://x.com/i/communities/123")
         name_item = FakeItem("Crypto", href="https://x.com/i/communities/999")
         driver, hovercard = build_driver([name_item, id_item])
-        # Selecting the item detaches the audience container.
         id_item.click = lambda: (setattr(id_item, "clicks", id_item.clicks + 1), setattr(hovercard, "stale", True))
 
         cfg = AccountConfig(

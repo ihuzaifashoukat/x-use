@@ -35,14 +35,14 @@ async def test_tick_drains_each_account():
 @pytest.mark.asyncio
 async def test_tick_survives_account_failure():
     runner = FakeRunner(fail_for={"a"})
-    await make_scheduler(runner=runner).tick()  # must not raise
+    await make_scheduler(runner=runner).tick()
     assert runner.drains == [("a", 3), ("b", 3)]
 
 
 @pytest.mark.asyncio
 async def test_tick_survives_account_ids_failure():
     scheduler = AutoDrainScheduler(FakeRunner(), lambda: 1 / 0, 9999, 3)
-    await scheduler.tick()  # logs and returns
+    await scheduler.tick()
 
 
 @pytest.mark.asyncio
@@ -54,7 +54,7 @@ async def test_start_is_idempotent_and_stop_is_clean():
     assert scheduler._task is task and scheduler.running
     await scheduler.stop()
     assert not scheduler.running
-    await scheduler.stop()  # safe twice
+    await scheduler.stop()
 
 
 @pytest.mark.asyncio

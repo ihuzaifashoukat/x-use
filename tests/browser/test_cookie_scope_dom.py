@@ -25,8 +25,6 @@ def credentials():
 async def cookie_context(native_browser):
     context = await native_browser.new_context(service_workers="block")
     try:
-        # Pages remain blank; offline mode also forbids accidental external
-        # traffic while Chromium's cookie eligibility is inspected.
         await context.set_offline(True)
         yield context
     finally:
@@ -42,9 +40,6 @@ async def test_native_cookie_scope_preserves_host_only_metadata(cookie_context, 
         cookie.update(domain=domain, hostOnly=host_only)
     await cookie_context.add_cookies(normalize_cookies(payload))
     root_cookies = await cookie_context.cookies("https://x.com")
-    # The drivers' cookies(url) helper filters domains in JavaScript and can
-    # return host-only cookies for subdomains. Ask Chromium's network service
-    # for actual URL eligibility, without navigating or sending requests.
     page = await asyncio.wait_for(cookie_context.new_page(), timeout=15)
     cdp = await asyncio.wait_for(cookie_context.new_cdp_session(page), timeout=15)
     try:

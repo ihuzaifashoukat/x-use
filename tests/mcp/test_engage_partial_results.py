@@ -13,7 +13,7 @@ import pytest
 import xuse.mcp.engage as engage_mod
 from xuse.mcp.server import create_server
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     accounts,
     browser_factory,
     call_tool,
@@ -61,7 +61,7 @@ def engage_server(config_loader, session_pool, draft_store, queue_store, monkeyp
         queue_store=queue_store,
         draft_mode=False,
     )
-    server.xuse_ctx.processed_keys = set()  # hermetic dedup store
+    server.xuse_ctx.processed_keys = set()
     monkeypatch.setattr(engage_mod, "TweetScraper", FakeScraper)
     monkeypatch.setattr(engage_mod, "TweetAnalyzer", FakeAnalyzer)
     return server
@@ -86,7 +86,7 @@ async def test_unexpected_exception_records_failure_and_keeps_prior_results(enga
     )
 
     assert result["ok"] is True
-    assert calls == ["111", "222"]  # the loop continued past the good action
+    assert calls == ["111", "222"]
     executed = result["executed"]
     assert len(executed) == 2
     assert executed[0]["success"] is True

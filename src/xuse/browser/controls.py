@@ -155,8 +155,6 @@ class ControlsMixin:
         last_state = {'stage': 'observe', 'click_method': click_method, **trial_diag}
 
         async def accepted():
-            # Accept can either promote/keep the thread open with a writable
-            # composer, or return to the main inbox list with the row present.
             if self._inbox_path() == '/i/chat':
                 prompt_visible = bool(await self._visible(self.page.locator(_REQUEST_PROMPT)))
                 matching, _, _ = await self._scan_folder_links(
@@ -244,7 +242,6 @@ class ControlsMixin:
                         await tab.get_attribute('aria-selected') == 'true' and
                         await tab.get_attribute('href') == '/i/history'):
                     break
-                # A hydrated, explicitly unselected tab is a different view.
                 if await tab.count() == 1 and await tab.get_attribute('aria-selected') == 'false':
                     raise await self._dom_error('unsupported_dom', 'bookmarks_tab_unselected', expected='https://x.com/i/history', aria_selected='false', include_folder=False)
             elif await self._visible(self.page.locator(_CARD)) or await self._visible(empty):
@@ -328,7 +325,6 @@ class ControlsMixin:
         dialog = self.page.get_by_role('dialog').filter(has=self.page.get_by_test_id('confirmationSheetConfirm'))
         await self._wait_visible(dialog)
         await self._control_one(dialog, check='unfollow_confirm_dialog', expected_handle=handle, include_folder=False)
-        # The confirmation must name the exact profile, not just say Unfollow.
         if not re.search(r'@' + re.escape(handle) + r'(?![A-Za-z0-9_])', await dialog.inner_text(), re.I):
             raise BrowserActionError('profile_mismatch')
         confirm = await self._control_one(
@@ -400,7 +396,6 @@ class ControlsMixin:
         await confirm.click()
 
         async def observed():
-            # Absence alone can be navigation or virtualization, not deletion.
             toast = self.page.get_by_test_id('toast').filter(has_text=re.compile(r'^(?:Your (?:post|Tweet) was deleted|Post deleted)\.?$', re.I))
             return await toast.count() == 1 and await toast.is_visible() and await self._find_target(target) is None
         await self._control_observe(observed)
@@ -451,8 +446,6 @@ class ControlsMixin:
                     evidence.update(tweet_id=target, observed='same_post_updated_text')
                     return True
                 return False
-            # X can assign a new ID to an edited version. Require the exact new
-            # route, a previously unseen own card, reviewed text and edit toast.
             toast = self.page.get_by_test_id('toast').filter(has_text=re.compile(r'^Your post has been edited\.?$', re.I))
             candidate = await self._find_target(current) if current else None
             if not candidate or await toast.count() != 1 or not await toast.is_visible():
@@ -468,8 +461,6 @@ class ControlsMixin:
         return self._result('edit_tweet', **evidence)
 
     async def _conversation_info(self, participants):
-        # Locator text matching uses textContent, whose block boundaries may
-        # have no newlines. Validate the rendered inner_text separately below.
         info = await self._wait_one(
             self.page.get_by_role('dialog').filter(has_text='Conversation info'),
             check='conversation_info_dialog', expected='Conversation info',
@@ -573,8 +564,6 @@ class ControlsMixin:
                 return not await menu.is_visible()
             await self._control_observe(dismissed)
         elif menu is None:
-            # Menu discovery may fail after opening the info sheet. Do not
-            # dismiss an unrelated or unbound popup in an unsupported layout.
             if await self._visible(self.page.get_by_role('menu')):
                 return
             dialogs = await self._visible(self.page.get_by_role('dialog'))
@@ -584,7 +573,6 @@ class ControlsMixin:
 
     @asynccontextmanager
     async def _conversation_controls(self, scope, url, participants, *, close_on_success=True):
-        # Track reopened menu instances too: modern popover IDs can change.
         menus = []
         try:
             menus.append(await self._conversation_menu(scope, url, participants))
@@ -593,8 +581,6 @@ class ControlsMixin:
             try:
                 await self._dismiss_conversation_controls(scope, url, participants, menus[-1] if menus else None)
             except Exception:
-                # Cleanup must not hide the original mismatch, challenge or
-                # uncertain write, nor turn it into a successful operation.
                 pass
             raise
         else:
@@ -657,7 +643,6 @@ class ControlsMixin:
 
     async def _conversation_action(self, menu, operation):
         if await menu.get_attribute('role') == 'dialog':
-            # Modern deletion uses a different confirmation flow, not yet verified.
             if operation == 'delete':
                 return None
             return menu.get_by_role('button', name={'mute': 'Mute', 'unmute': 'Unmute'}[operation], exact=True)
@@ -715,7 +700,6 @@ class ControlsMixin:
                 await self._control_observe(deleted)
                 evidence = 'deletion_toast_and_conversation_closed'
             else:
-                # Observe the inverse option after reopening the exact same menu.
                 await self._conversation_guard(scope, url, participants, allow_info=True)
                 if not await menu.is_visible():
                     menu = await self._conversation_menu(scope, url, participants)

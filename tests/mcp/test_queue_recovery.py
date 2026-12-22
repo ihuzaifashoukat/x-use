@@ -30,7 +30,6 @@ async def test_queue_reconciliation_survives_restart_without_replay(async_server
     assert report["executed"][0]["reason"] == "send_unconfirmed"
     if cancelled:
         await call_tool(async_server, "cancel_queued_action", {"queue_id": queued["queue_id"]})
-    # Reload only the queue journal; policy reservations persist independently.
     ctx.queue_store = QueueStore(ctx.queue_store._path)
     ctx.queue_runner.store = ctx.queue_store
     recovery = await call_tool(async_server, "resolve_action_outcome", {
@@ -64,8 +63,6 @@ async def test_reconciliation_never_updates_another_accounts_queue(async_server)
 async def test_each_queue_write_reserves_identity_before_browser_execution(async_server, action):
     ctx = async_server.xuse_ctx
     async def write(*args, **kwargs):
-        # This runs at the browser seam: the queue reference must already be
-        # committed and visible to a newly opened policy store.
         policy = SafetyStore(ctx.safety_store.path)
         recent = policy.status("acc1")["recent_actions"][0]
         assert recent["queue_id"] == queued["queue_id"]

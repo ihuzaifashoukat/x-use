@@ -18,8 +18,6 @@ from .reply_handler import _snapshot_toasts, _new_sent_toast
 
 logger = logging.getLogger(__name__)
 
-# Platform rejections surface as toast messages; scoped to toast elements so
-# unrelated page text cannot produce false positives.
 COMPOSER_ERROR_TOAST_XPATH = (
     "//div[@data-testid='toast'][contains(., 'Try again') or contains(., 'rate limit') "
     "or contains(., 'over the limit') or contains(., 'went wrong') "
@@ -33,8 +31,6 @@ def post_new_tweet(
     tweet_text: str,
     final_media_paths: List[str],
 ) -> bool:
-    # Preserve the requested attachment set. Silently dropping a fifth image,
-    # a failed upload, or an image beside a video publishes different content.
     try:
         media = [Path(path).resolve() for path in (final_media_paths or [])]
         images = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
@@ -95,18 +91,15 @@ def post_new_tweet(
         if not text_area:
             logger.error("Composer textarea not found.")
             return False
-        # Focus textarea first to ensure controls render, but don't type yet
         try:
             text_area.click()
         except Exception:
             pass
 
-        # Select audience/community before typing or uploading media
         if not select_community_if_configured(driver, account_config):
             logger.error("Failed to select community audience; aborting post.")
             return False
 
-        # Re-acquire layers and textarea after potential re-render from audience switch
         try:
             layers = WebDriverWait(driver, 5).until(
                 EC.presence_of_element_located((By.XPATH, "//div[@data-testid='layers']"))
@@ -125,7 +118,6 @@ def post_new_tweet(
         if not text_area:
             logger.error("Composer textarea not found after audience selection.")
             return False
-        # Ensure tweet text respects platform cap
         safe_tweet_text = (tweet_text or "")[:270]
         try:
             text_area.click()
@@ -159,7 +151,6 @@ def post_new_tweet(
                 logger.info(
                     f"Sent {len(final_media_paths)} media file(s) to input: {files_to_upload_str}"
                 )
-                # Wait until Tweet button reflects readiness (enabled). Helps ensure upload processed.
                 try:
                     def _tweet_button_ready(drv):
                         try:
@@ -183,7 +174,6 @@ def post_new_tweet(
                 logger.error("Requested media input was not found; no post submitted.")
                 return False
 
-        # Now click Post button
         post_button_xpath = "//button[@data-testid='tweetButton']"
         try:
             WebDriverWait(driver, 3).until(
@@ -192,7 +182,6 @@ def post_new_tweet(
         except Exception:
             pass
 
-        # Try from layers first then fallback
         try:
             post_button = WebDriverWait(layers, 10).until(
                 EC.element_to_be_clickable((By.XPATH, ".//button[@data-testid='tweetButton']"))
@@ -222,9 +211,6 @@ def post_new_tweet(
                     return False
         logger.info("Clicked 'Post' button in composer.")
 
-        # Confirmation phase: a clicked Post button is not proof of a posted
-        # tweet — duplicate text, rate limits and spam interstitials reject
-        # silently at the UI level. Fail loudly on a platform error toast...
         error_toast = None
         try:
             error_toast = WebDriverWait(driver, 3).until(
@@ -239,8 +225,6 @@ def post_new_tweet(
             )
             return False
 
-        # A fresh explicit success toast is evidence; a stale editor alone can
-        # also be caused by an unrelated re-render or abandoned draft.
         try:
             WebDriverWait(driver, 10).until(
                 lambda d: _new_sent_toast(d, before_toasts)

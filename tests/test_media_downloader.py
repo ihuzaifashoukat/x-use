@@ -52,7 +52,6 @@ class FakeSession:
     def __init__(self, resp):
         self.resp = resp
         self.head_resp = FakeResp(body=b"")
-        # Deliberately different: HEAD metadata must not validate the GET body.
         self.head_resp.headers["content-length"] = "999"
         self.get_calls = 0
         self.closed = False
@@ -99,7 +98,7 @@ def test_503_is_retried_up_to_the_cap(monkeypatch, tmp_path):
     resp = FakeResp(status=503)
     result, gets, _saved = run_download(monkeypatch, tmp_path, resp, max_retries=2)
     assert result is None
-    assert gets == 3  # initial attempt + 2 retries
+    assert gets == 3
     assert resp.close_count == 3
     assert resp.session.head_resp.close_count == 3
     assert resp.session.closed

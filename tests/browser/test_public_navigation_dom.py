@@ -233,8 +233,6 @@ async def test_external_redirect_fails_closed_even_with_matching_post_dom(native
 
     await context.route("**/*", intercept)
     try:
-        # Intercepted redirects can be rejected by the driver before the final
-        # origin check; both outcomes must stop the read without returning cards.
         with pytest.raises((BrowserBlocked, BrowserActionError)) as failure:
             await XBrowser(page).get_tweet(URL)
         assert failure.value.reason in {"external_redirect", "navigation_failed"}

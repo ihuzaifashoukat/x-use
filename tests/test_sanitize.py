@@ -14,9 +14,9 @@ NOW_MSG = "connect http://alice:pw123@proxy.example:8080 failed"
     "raw,expected",
     [
         ("http://alice:secret@host:8080", "http://***@host:8080"),
-        ("http://TOKEN@host:8080", "http://***@host:8080"),  # token-only userinfo
+        ("http://TOKEN@host:8080", "http://***@host:8080"),
         ("socks5://bob@host:1080", "socks5://***@host:1080"),
-        ("http://host:8080/path", "http://host:8080/path"),  # no userinfo untouched
+        ("http://host:8080/path", "http://host:8080/path"),
         ("no urls here", "no urls here"),
     ],
 )
@@ -54,7 +54,6 @@ async def test_runner_sanitizes_last_error_everywhere(tmp_path):
     assert "***@" in stored.last_error
     assert "pw123" not in str(report.executed)
 
-    # and the raw file on disk
     assert "pw123" not in (tmp_path / "q.jsonl").read_text()
 
 

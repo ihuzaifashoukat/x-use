@@ -57,10 +57,7 @@ async def test_prompts_only_name_tools_that_exist(mcp_server, name):
     import re
 
     body = await render(mcp_server, name)
-    # Any identifier written as a call, e.g. `get_account("x")` or process_queue(
     called = set(re.findall(r"\b([a-z_][a-z0-9_]{4,})\(", body))
-    # Compare against the actual registry, so newly added tools do not require
-    # an unrelated test-only catalog and removed tools cannot hide behind it.
     real_tools = {tool.name for tool in await mcp_server.list_tools()}
     invented = called - real_tools
     assert not invented, f"{name} references non-existent tools: {sorted(invented)}"
@@ -71,11 +68,8 @@ async def test_publishing_prompt_states_the_approval_rule(mcp_server):
     body = flat(await render(mcp_server, "review_and_publish", {"account": "acc1"}))
     assert "PUBLISHES TO X" in body
     assert "approve_draft" in body
-    # Must warn that omitting account drains every configured account.
     assert "drains every configured account" in body
-    # Must not tell a client to loop approvals.
     assert "Never loop over the whole list" in body
-    # Must say the post URL is not returned, or agents invent one.
     assert "result.evidence" in body and "Legacy results may omit it" in body
 
 

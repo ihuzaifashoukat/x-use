@@ -77,7 +77,7 @@ def init_chrome_driver(
         pinned = version_main or _detect_chrome_major_version()
         kwargs = {"options": options}
         if pinned:
-            kwargs["version_main"] = pinned  # fetch the driver matching the installed browser
+            kwargs["version_main"] = pinned
             logger.info("Pinning undetected-chromedriver to Chrome major version %s.", pinned)
         return uc.Chrome(**kwargs)  # type: ignore
     local_driver = configured_path or shutil.which('chromedriver')

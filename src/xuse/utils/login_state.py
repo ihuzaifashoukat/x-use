@@ -17,7 +17,6 @@ def is_signed_in(driver: WebDriver, timeout_seconds: int = 5) -> bool:
     falls back to checking for login link visibility.
     """
     try:
-        # Fast path: presence of the SideNav compose button indicates logged in
         WebDriverWait(driver, timeout_seconds).until(
             EC.presence_of_element_located((By.XPATH, "//a[@data-testid='SideNav_NewTweet_Button']"))
         )
@@ -25,7 +24,6 @@ def is_signed_in(driver: WebDriver, timeout_seconds: int = 5) -> bool:
     except Exception:
         pass
 
-    # Negative check: presence of a login link means likely logged out
     try:
         login_links = driver.find_elements(By.XPATH, "//a[@href='/login'] | //a[contains(@href,'login')]")
         if login_links:
@@ -33,7 +31,6 @@ def is_signed_in(driver: WebDriver, timeout_seconds: int = 5) -> bool:
     except Exception:
         pass
 
-    # As a fallback, check for the top app bar which often exists when logged in
     try:
         driver.find_element(By.XPATH, "//*[@data-testid='AppTabBar_More_Menu'] | //*[@data-testid='AppTabBar_Home_Link']")
         return True

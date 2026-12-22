@@ -48,7 +48,6 @@ class FakeTweet:
              FakeMediaItem("video", "https://pbs.twimg.com/media/v.jpg")]
 
     def model_dump(self, mode="json", exclude=None):
-        # Mimic ScrapedTweet (pydantic) so dump_tweet can serialize the fake.
         return {
             "tweet_id": self.tweet_id,
             "user_handle": self.user_handle,
@@ -73,8 +72,6 @@ def patched(monkeypatch):
 
     monkeypatch.setattr(mcp_tools, "scrape_single_tweet", fake_scrape)
     monkeypatch.setattr(write_tools_mod, "scrape_single_tweet", fake_scrape)
-    # tools.py/write_tools.py bind images_for_tweet by direct import — patch
-    # every namespace that holds a reference (same pattern as scrape_single_tweet).
     fake_images = lambda tweet, limit=4: [FAKE_BLOCK]  # noqa: E731
     monkeypatch.setattr(media_mod, "images_for_tweet", fake_images)
     monkeypatch.setattr(mcp_tools, "images_for_tweet", fake_images)
@@ -87,7 +84,7 @@ async def test_get_tweet_envelope_and_images(mcp_server, patched):
     result = await tool_result(mcp_server, "get_tweet",
                                {"account": "acc1", "tweet_url": TWEET_URL})
     assert result["ok"] is True
-    assert result["author"] == "@janedoe"  # no @@
+    assert result["author"] == "@janedoe"
     assert result["like_count"] == 42
     assert result["media"] == [
         {"type": "image", "url": "https://pbs.twimg.com/media/a.jpg", "alt_text": "a chart"},
@@ -107,7 +104,7 @@ async def test_get_tweet_without_images_returns_media_urls_only(mcp_server, patc
     content = await tool_content(
         mcp_server, "get_tweet",
         {"account": "acc1", "tweet_url": TWEET_URL, "include_images": False})
-    assert len(content) == 1  # JSON text only, no image blocks
+    assert len(content) == 1
 
 
 @pytest.mark.asyncio

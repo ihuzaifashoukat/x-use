@@ -15,7 +15,7 @@ import pytest
 
 from xuse.mcp.sessions import SessionError, SessionPool
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     FakeBrowserManager,
     accounts,
     browser_factory,
@@ -35,20 +35,20 @@ async def test_cancel_acquire_during_cold_start_closes_late_started_browser(conf
     def blocking_factory(account_dict):
         manager = FakeBrowserManager()
         started.append(manager)
-        release.wait(5)  # stay parked inside the startup thread until released
+        release.wait(5)
         return manager
 
     pool = SessionPool(config_loader, cold_start_timeout_seconds=60.0,
                        browser_factory=blocking_factory)
     acquire_task = asyncio.create_task(pool.acquire("acc1"))
-    await asyncio.sleep(0.1)  # let the startup thread park inside the factory
+    await asyncio.sleep(0.1)
 
     acquire_task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await acquire_task
 
-    release.set()  # the shielded startup thread now runs to completion
-    for _ in range(250):  # startup finishes -> done callback -> close task
+    release.set()
+    for _ in range(250):
         if started and started[0].closed:
             break
         await asyncio.sleep(0.02)
@@ -66,7 +66,7 @@ async def test_close_cancelled_while_waiting_keeps_session_tracked(session_pool,
     entry = await session_pool.acquire("acc1")
     manager = browser_factory.created[0]
 
-    async with entry.lock:  # simulate an in-flight tool action
+    async with entry.lock:
         close_task = asyncio.create_task(session_pool.close("acc1"))
         await asyncio.sleep(0.05)
         assert not close_task.done()
@@ -75,11 +75,9 @@ async def test_close_cancelled_while_waiting_keeps_session_tracked(session_pool,
         with pytest.raises(asyncio.CancelledError):
             await close_task
 
-        # The session is still tracked and the browser was not closed.
         assert session_pool.entry_for("acc1") is not None
         assert manager.closed is False
 
-    # Once the in-flight action released the lock, a fresh close completes.
     await session_pool.close("acc1")
     assert manager.closed is True
     assert session_pool.entry_for("acc1") is None
@@ -106,7 +104,6 @@ async def test_shutdown_during_cold_start_closes_returned_browser(config_loader)
     first = asyncio.create_task(pool.acquire("acc1"))
     try:
         assert await asyncio.to_thread(started.wait, 2)
-        # A second waiter passed the initial closed check before shutdown.
         second = asyncio.create_task(pool.acquire("acc2"))
         await asyncio.sleep(0)
         await pool.close_all()

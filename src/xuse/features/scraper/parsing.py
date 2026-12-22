@@ -86,9 +86,6 @@ def find_article_with_status_id(context, tweet_id: str):
             status_id = extract_status_id(href)
             if status_id:
                 primary_ids.add(status_id)
-        # The target may be mentioned or embedded as a quoted post. Acting on
-        # its outer article would like/reply/repost a different author's post.
-        # Ambiguous primary identities fail closed instead of guessing.
         if primary_ids == {target}:
             return article
     return None
@@ -153,7 +150,6 @@ def parse_tweet_card(card_element: WebElement, logger: logging.Logger) -> Option
                     logger.debug("Stale element reference when extracting tweet text part.")
                     continue
         except StaleElementReferenceException:
-            # Entire card went stale; skip quietly
             return None
         text_content = "".join(tweet_text_parts).strip()
         if not text_content:
@@ -233,7 +229,6 @@ def parse_tweet_card(card_element: WebElement, logger: logging.Logger) -> Option
             if re.search(indicator, text_content, re.IGNORECASE):
                 is_thread_candidate = True
                 break
-        # Heuristic around self-replies omitted (uncertain without reliable selector)
 
         return ScrapedTweet(
             tweet_id=tweet_id,
@@ -256,9 +251,8 @@ def parse_tweet_card(card_element: WebElement, logger: logging.Logger) -> Option
         )
 
     except StaleElementReferenceException:
-        # Dynamic DOM updates can stale cards mid-parse; skip without noise
         logger.debug("Tweet card went stale during parsing; skipping.")
         return None
-    except Exception as e:  # Catch-all to avoid breaking the loop
+    except Exception as e:
         logger.error(f"Error parsing tweet card: {e}", exc_info=True)
         return None

@@ -196,7 +196,6 @@ class TestClickPathConfirmation:
 
     def test_no_confirmation_after_click_returns_false(self):
         bm, _driver, refs = build_world()
-        # Click does nothing: dialog stays mounted, no toast, textarea alive.
         assert rh.reply_to_tweet(bm, tweet(), "my reply") is False
 
 
@@ -232,7 +231,6 @@ class TestKeyboardFallback:
         assert result is False
         sent = refs["textarea"].keys
         assert (Keys.CONTROL, Keys.ENTER) in sent
-        # The old bare-ENTER retry (a guaranteed no-op newline) is gone.
         assert (Keys.ENTER,) not in sent
 
 
@@ -240,7 +238,6 @@ class TestExactStatusIdMatching:
     def test_prefix_id_article_is_not_replied_to(self):
         bm, _driver, _refs = build_world(article_href="https://x.com/u/status/1234")
 
-        # Tweet id 123 must not match the article whose status id is 1234.
         assert rh.reply_to_tweet(bm, tweet("123"), "my reply") is False
 
 

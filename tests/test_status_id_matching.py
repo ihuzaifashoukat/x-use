@@ -40,7 +40,7 @@ class TestExtractStatusId:
             None,
             "",
             "https://x.com/user",
-            "https://x.com/user/statuses/",  # no digits
+            "https://x.com/user/statuses/",
             "https://x.com/i/communities/123",
             "https://evil.example/u/status/123",
             "https://x.com.evil.example/u/status/123",

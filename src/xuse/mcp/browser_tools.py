@@ -18,7 +18,6 @@ def session_metadata(pool, account):
     inspect_status = getattr(pool, "session_status", None)
     if callable(inspect_status):
         return inspect_status(account)
-    # Legacy Selenium and injected test pools have no async transport probe.
     warm = pool.entry_for(account) is not None
     return {"warm": warm, "state": "unknown" if warm else "cold",
             "browser_connected": None, "tab_closed": None, "idle_seconds": None,
@@ -237,8 +236,6 @@ def register_browser_tools(server, ctx):
                     if latest and latest["action_id"] != action_id:
                         result["queue_update_skipped"] = "A newer action owns this queue item's current outcome."
                         continue
-                    # Reconciliation updates history, never schedules another
-                    # send. not_sent requires a fresh explicit enqueue.
                     try:
                         ctx.queue_store.set_status(item.queue_id,
                             "done" if observed_outcome == "succeeded" else "cancelled",

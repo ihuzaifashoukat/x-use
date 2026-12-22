@@ -27,7 +27,6 @@ def test_macos_ps_start_time_accepts_column_padding(monkeypatch, padding):
 
     monkeypatch.setattr(sessions, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(sessions.subprocess, "run", ps_output)
-    # Exercise the POSIX reader portably, without initializing Win32 handles.
     inspector = _ProcessInspector.__new__(_ProcessInspector)
     inspector.kernel = None
     assert inspector.snapshot() == {
@@ -68,8 +67,6 @@ async def test_macos_threaded_capture_verifies_synthetic_child_and_natural_exit(
             assert snapshot[child.pid][0] == os.getpid()
             return _OwnedBrowserProcesses.capture(inspector, child.pid, cutoff)
 
-        # Production starts ownership inspection on the same thread boundary.
-        # Raw ps/date exceptions remain visible in this credential-free test.
         guard = await asyncio.to_thread(capture)
         assert guard.complete and guard.processes[child.pid].alive()
         assert os.getpid() not in guard.processes

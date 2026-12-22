@@ -17,10 +17,9 @@ from .drivers import (
     init_firefox_driver,
     apply_stealth_if_configured,
 )
-# Flexible import for login state utilities (works when run as module or script)
 try:
     from xuse.utils.login_state import wait_for_signed_in  # type: ignore
-except Exception:  # pragma: no cover - fallback for various runner contexts
+except Exception:  # pragma: no cover
     import sys, os
     sys.path.append(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
     from xuse.utils.login_state import wait_for_signed_in  # type: ignore
@@ -60,28 +59,21 @@ class BrowserManager:
         self.effective_proxy: Optional[str] = None
         self.logged_in_handle: Optional[str] = None
 
-        # Configured but invalid routes must never start a direct browser.
-        # Only None/empty values inherit the global fallback; False, 0 and
-        # sentinel strings are malformed settings, not a request to go direct.
         self.effective_proxy = ProxyManager(self.config_loader).resolve(
             self.account_config.get('proxy'), account_id=self.account_config.get('account_id'))
 
-        # Configure webdriver_manager SSL verify if provided
         wdm_ssl_verify_config = self.browser_settings.get('webdriver_manager_ssl_verify')
         if wdm_ssl_verify_config is not None:
             set_wdm_ssl_verify(bool(wdm_ssl_verify_config))
             logger.info("WebDriver Manager SSL verification set.")
 
-        # Cache path
         wdm_cache = self.browser_settings.get('webdriver_manager_cache_path', str(DEFAULT_WDM_CACHE_PATH))
         self.wdm_cache_path = Path(wdm_cache)
         self.wdm_cache_path.mkdir(parents=True, exist_ok=True)
         logger.info(f"WebDriver Manager cache path set to: {self.wdm_cache_path.resolve()}")
 
-        # Match the async backend's account-file-relative cookie resolution.
         account_config_dir = Path(getattr(self.config_loader, 'accounts_file',
                                          APP_CONFIG_DIR / 'accounts.json')).parent
-        # Load cookies from account_config if provided
         if 'cookies' in self.account_config:
             cookies_input = self.account_config['cookies']
             if isinstance(cookies_input, str):
@@ -103,10 +95,6 @@ class BrowserManager:
         if self.driver and self.is_driver_active():
             return self.driver
 
-        # A set-but-unresponsive driver (crashed or killed externally) must be
-        # quit before it is replaced — otherwise every recovery leaks the old
-        # browser + driver processes (close_driver guards errors and nulls the
-        # attribute).
         if self.driver is not None:
             self.close_driver()
 
@@ -116,7 +104,7 @@ class BrowserManager:
         driver_options_extra = self.browser_settings.get('driver_options', [])
         
         if browser_type == 'chrome':
-            from selenium.webdriver.chrome.options import Options as ChromeOptions  # local import to avoid heavy deps at import time
+            from selenium.webdriver.chrome.options import Options as ChromeOptions
             use_uc = bool(self.browser_settings.get('use_undetected_chromedriver', False))
             options = configure_driver_options(
                 ChromeOptions(),
@@ -140,7 +128,7 @@ class BrowserManager:
                 self.driver = None
                 raise
         elif browser_type == 'firefox':
-            from selenium.webdriver.firefox.options import Options as FirefoxOptions  # local import
+            from selenium.webdriver.firefox.options import Options as FirefoxOptions
             options = configure_driver_options(
                 FirefoxOptions(),
                 'firefox',
@@ -162,7 +150,6 @@ class BrowserManager:
             raise WebDriverException(f"Unsupported browser type: {browser_type}")
 
         try:
-            # Set timeouts
             page_load_timeout = int(self.browser_settings.get('page_load_timeout_seconds', 30))
             script_timeout = int(self.browser_settings.get('script_timeout_seconds', 30))
             self.driver.set_page_load_timeout(page_load_timeout)
@@ -170,14 +157,10 @@ class BrowserManager:
             logger.info(f"{browser_type.capitalize()} WebDriver initialized successfully.")
 
             if not authenticate:
-                # Explicit anonymous probes never inject account cookies,
-                # navigate to X, apply page scripts, or wait for sign-in.
                 return self.driver
 
-            # Optional stealth
             apply_stealth_if_configured(self.driver, browser_type, bool(self.browser_settings.get('enable_stealth', True)))
 
-            # Apply cookies if available
             if self.cookies_data:
                 cookie_domain_url = self.browser_settings.get('cookie_domain_url')
                 if not cookie_domain_url:
@@ -185,7 +168,6 @@ class BrowserManager:
                 apply_cookies(self.driver, self.cookies_data, cookie_domain_url)
                 logger.info(f"Attempted to apply {len(self.cookies_data)} cookies to the browser session.")
 
-            # Optionally verify or allow manual login to establish a signed-in session
             try:
                 login_wait_seconds = int(self.browser_settings.get('login_wait_seconds', 0))
             except Exception:
@@ -197,9 +179,8 @@ class BrowserManager:
             signed_in = wait_for_signed_in(self.driver, max_wait_seconds=login_wait_seconds)
             if signed_in:
                 logger.info("Session appears signed in.")
-                # Try to detect the logged-in handle for own-post avoidance
                 try:
-                    from selenium.webdriver.common.by import By  # local import
+                    from selenium.webdriver.common.by import By
                     profile_link = self.driver.find_element(By.XPATH, "//a[@data-testid='AppTabBar_Profile_Link']")
                     href = profile_link.get_attribute('href') if profile_link else None
                     handle = _profile_handle_from_url(href)
@@ -217,9 +198,6 @@ class BrowserManager:
             return self.driver
 
         except BaseException:
-            # A constructor can succeed before timeout, cookie, or login setup
-            # fails. The context manager has not entered yet, so it cannot
-            # clean up this partially initialized session for us.
             self.close_driver(strict=not authenticate)
             raise
 
@@ -233,8 +211,6 @@ class BrowserManager:
                 logger.info("WebDriver session closed.")
             except Exception as e:
                 if strict:
-                    # Anonymous probes keep this exact owner for retry. A
-                    # WebDriver quit acknowledgement is not OS exit proof.
                     raise RuntimeError("WebDriver quit was not acknowledged; cleanup remains pending.") from None
                 logger.error(f"Error closing WebDriver: {e}", exc_info=True)
             finally:

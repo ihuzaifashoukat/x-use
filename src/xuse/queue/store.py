@@ -34,7 +34,6 @@ def _utcnow_iso() -> str:
 
 
 def _parse_iso(value: str) -> datetime:
-    # Python 3.10 fromisoformat has no Z-suffix support.
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
@@ -44,7 +43,7 @@ def is_due(item: QueuedAction, now: datetime) -> bool:
     try:
         not_before = _parse_iso(item.not_before)
     except ValueError:
-        return True  # never strand an item on an unparseable timestamp
+        return True
     if not_before.tzinfo is None:
         not_before = not_before.replace(tzinfo=timezone.utc)
     return now >= not_before
@@ -58,8 +57,6 @@ class QueueStore:
         self._path: Optional[Path] = Path(path) if path else None
         if self._path:
             self._load()
-
-    # -- writes ----------------------------------------------------------
 
     def add(self, *, account: str, action: str, payload: Dict[str, Any],
             dedup_key: str, not_before: Optional[str] = None) -> QueuedAction:
@@ -112,8 +109,6 @@ class QueueStore:
         item.attempts, item.last_error = candidate.attempts, candidate.last_error
         item.action_id = candidate.action_id
         return item
-
-    # -- queries ---------------------------------------------------------
 
     def list(self, account: Optional[str] = None,
              status: Optional[QueueStatus] = None) -> List[QueuedAction]:
@@ -173,8 +168,6 @@ class QueueStore:
     def __len__(self) -> int:
         return len(self._items)
 
-    # -- persistence -----------------------------------------------------
-
     def _append(self, item: QueuedAction) -> None:
         if not self._path:
             return
@@ -200,13 +193,11 @@ class QueueStore:
                     try:
                         item = QueuedAction.model_validate_json(line)
                     except Exception:
-                        # Skipping a damaged transition could resurrect an
-                        # earlier pending version of an already sent action.
                         raise ValueError("Queue journal contains an invalid record; repair it before processing actions.") from None
                     if item.status == "processing":
                         item.status = "failed"
                         item.last_error = "Interrupted action: outcome unconfirmed. Inspect X and account safety before enqueueing again."
-                    self._items[item.queue_id] = item  # last write wins
+                    self._items[item.queue_id] = item
             logger.info("Loaded %d queue item(s) from %s", len(self._items), self._path)
         except Exception:
             logger.exception("Failed to load queue from %s", self._path)

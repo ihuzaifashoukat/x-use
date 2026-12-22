@@ -26,22 +26,16 @@ def read_accounts(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-# ---------------------------------------------------------------------------
-# Backup failures: wrapped in ConfigWriteError, original untouched.
-# ---------------------------------------------------------------------------
-
 def test_backup_failure_raises_config_write_error_and_skips_write(tmp_path):
     target = tmp_path / "accounts.json"
     original = [{"account_id": "acc1"}]
     write_accounts(target, original)
-    # backups_dir exists as a FILE -> mkdir/copy2 fails with an OSError.
     (tmp_path / "backups").write_text("not a dir", encoding="utf-8")
     writer = AccountsConfigWriter(target)
 
     with pytest.raises(ConfigWriteError, match="[Bb]ackup"):
         writer.mutate(lambda accs: [*accs, {"account_id": "acc2"}])
 
-    # The failed backup must block the atomic write entirely.
     assert read_accounts(target) == original
 
 
@@ -54,7 +48,7 @@ def test_backup_failure_never_escapes_as_raw_oserror(tmp_path):
     try:
         writer.mutate(lambda accs: accs)
     except ConfigWriteError:
-        pass  # the documented contract
+        pass
     except OSError as e:
         pytest.fail(f"backup failure escaped as raw OSError: {e!r}")
 
@@ -67,10 +61,6 @@ def test_working_backup_still_allows_mutation(tmp_path):
     assert [a["account_id"] for a in read_accounts(target)] == ["acc1", "acc2"]
     assert len(list((tmp_path / "backups").glob("accounts-*.json"))) == 1
 
-
-# ---------------------------------------------------------------------------
-# action_config: unknown keys rejected (writer-side check; model unchanged).
-# ---------------------------------------------------------------------------
 
 def test_unknown_action_config_key_rejected_and_named(tmp_path):
     target = tmp_path / "accounts.json"
@@ -125,14 +115,10 @@ def test_known_action_config_keys_accepted(tmp_path):
     assert read_accounts(target)[0]["action_config"]["relevance_threshold_likes"] == 0.9
 
 
-# ---------------------------------------------------------------------------
-# proxy: same validation as the MCP proxy tools, at the write gate.
-# ---------------------------------------------------------------------------
-
 @pytest.mark.parametrize("bad_proxy", [
-    "definitely not a url",   # no scheme at all
-    "ftp://1.2.3.4:21",       # unsupported scheme
-    "http://",                # hostless
+    "definitely not a url",
+    "ftp://1.2.3.4:21",
+    "http://",
 ])
 def test_malformed_proxy_rejected(tmp_path, bad_proxy):
     target = tmp_path / "accounts.json"
@@ -150,8 +136,8 @@ def test_malformed_proxy_rejected(tmp_path, bad_proxy):
     "https://1.2.3.4:8443",
     "socks4://9.9.9.9:1080",
     "socks5://9.9.9.9:1080",
-    "http://u:${RESI_PASS}@h:8080",  # ${VAR} passes a structural check only
-    "pool:resi",                      # pool references are account-only, valid
+    "http://u:${RESI_PASS}@h:8080",
+    "pool:resi",
 ])
 def test_valid_proxy_accepted(tmp_path, good_proxy):
     target = tmp_path / "accounts.json"

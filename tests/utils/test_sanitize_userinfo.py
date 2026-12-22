@@ -12,9 +12,6 @@ from xuse.mcp.proxy_tools import mask_proxy
 from xuse.utils.proxy_manager import mask_proxy_url, validate_proxy_url
 from xuse.utils.sanitize import mask_url_userinfo, sanitize_text
 
-# Every masker in the codebase. They used to be three independent copies of the
-# same regex, so a fix to one left the others leaking; they now delegate to one
-# implementation and this parametrisation keeps them from drifting apart again.
 MASKERS = [mask_url_userinfo, mask_proxy_url, mask_proxy]
 
 LEAKY_URLS = [

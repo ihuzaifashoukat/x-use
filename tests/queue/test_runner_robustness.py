@@ -44,7 +44,7 @@ def make_runner(tmp_path, executor=None, config=None, account_filter=None,
         executor or RecordingExecutor(),
         account_filter=account_filter,
         sleep_fn=sleep or FakeSleep(),
-        jitter_fn=lambda low, high: low,  # deterministic: always the minimum
+        jitter_fn=lambda low, high: low,
         now_fn=clock or Clock(),
     )
     return store, runner
@@ -55,10 +55,6 @@ def add(store, account="acc1", action="like", key=None, not_before=None):
                      dedup_key=key or f"{action}_{account}_x", not_before=not_before)
 
 
-# ---------------------------------------------------------------------------
-# C1: cancel_queued_action during the pacing sleep must stop execution
-# ---------------------------------------------------------------------------
-
 
 @pytest.mark.asyncio
 async def test_cancel_during_pacing_sleep_skips_execution(tmp_path):
@@ -68,7 +64,6 @@ async def test_cancel_during_pacing_sleep_skips_execution(tmp_path):
     item2 = add(store, key="like_acc1_2")
 
     async def cancelling_sleep(seconds):
-        # What cancel_queued_action does while the drain is pacing.
         store.set_status(item2.queue_id, "cancelled")
 
     runner.sleep_fn = cancelling_sleep
@@ -78,10 +73,6 @@ async def test_cancel_during_pacing_sleep_skips_execution(tmp_path):
     assert report.succeeded == 1
     assert report.skipped == 1
 
-
-# ---------------------------------------------------------------------------
-# Zombie processing: a drain cancelled mid-executor must not strand the item
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -97,27 +88,21 @@ async def test_drain_cancelled_mid_executor_never_replays_item(tmp_path):
     store, runner = make_runner(tmp_path, executor=blocking_executor)
     item = add(store, key="like_acc1_z")
     task = asyncio.create_task(runner.drain("acc1", 5))
-    await started.wait()  # drain is inside the executor, item is "processing"
+    await started.wait()
     assert store.get(item.queue_id).status == "processing"
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    release.set()  # let any orphaned work unwind
+    release.set()
 
-    # The external write may already have landed; inspection is required.
     assert store.get(item.queue_id).status == "failed"
     assert store.get(item.queue_id).attempts == 0
 
-    # A later drain must not execute the unconfirmed action again.
     report = await runner.drain("acc1", 5)
     assert report.succeeded == 0
     assert store.get(item.queue_id).status == "failed"
 
-
-# ---------------------------------------------------------------------------
-# Paused-account explicit drain: frozen, not condemned
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -142,10 +127,6 @@ async def test_explicit_drain_on_active_account_still_runs_with_filter(tmp_path)
     assert store.get(item.queue_id).status == "done"
 
 
-# ---------------------------------------------------------------------------
-# max_actions=0 must not silently mean "the configured default budget"
-# ---------------------------------------------------------------------------
-
 
 @pytest.mark.asyncio
 async def test_max_actions_zero_does_not_mean_default_budget(tmp_path):
@@ -155,7 +136,7 @@ async def test_max_actions_zero_does_not_mean_default_budget(tmp_path):
     for i in range(3):
         add(store, key=f"like_acc1_{i}")
     report = await runner.drain("acc1", max_actions=0)
-    assert report.succeeded == 1  # clamped to one, not the 5-item default
+    assert report.succeeded == 1
 
 
 @pytest.mark.asyncio

@@ -48,7 +48,7 @@ def test_fetch_image_returns_jpeg_image_content(monkeypatch):
     assert block is not None and block.type == "image" and block.mime_type == "image/jpeg"
     from PIL import Image
     decoded = Image.open(io.BytesIO(base64.b64decode(block.data)))
-    assert max(decoded.size) <= m.MAX_DIMENSION  # 3000px shrunk to 1024
+    assert max(decoded.size) <= m.MAX_DIMENSION
 
 
 def test_fetch_image_failure_returns_none(monkeypatch):
@@ -78,7 +78,7 @@ def test_images_for_tweet_skips_video_and_failed_fetches(monkeypatch):
         FakeItem("image", "https://pbs.twimg.com/media/a.jpg"),
         FakeItem("image", "https://pbs.twimg.com/media/b.jpg"),
     ])
-    assert len(m.images_for_tweet(tweet)) == 2  # video skipped
+    assert len(m.images_for_tweet(tweet)) == 2
 
 
 def test_images_for_tweet_respects_limit(monkeypatch):
@@ -98,7 +98,7 @@ def test_images_for_tweet_filters_before_limiting(monkeypatch):
         FakeItem("image", "https://pbs.twimg.com/media/a.jpg"),
         FakeItem("image", "https://pbs.twimg.com/media/b.jpg"),
     ])
-    assert len(m.images_for_tweet(tweet, limit=1)) == 1  # video skipped before limiting
+    assert len(m.images_for_tweet(tweet, limit=1)) == 1
 
 
 def test_media_envelope_serializes_all_items_with_alt():

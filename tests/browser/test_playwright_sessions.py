@@ -108,7 +108,6 @@ def make_pool(request, make_config_loader, tmp_path, monkeypatch):
         return pool, runtime
 
     yield build
-    # Each test closes its pool so no task/lock is left on a closed event loop.
     assert all(pool._closed for pool in created)
 
 
@@ -313,8 +312,6 @@ def test_owner_lock_is_enforced_across_processes_and_released(tmp_path):
     )
     lock.acquire()
     try:
-        # This includes a fresh interpreter and package import on loaded CI
-        # hosts; the return code, not cold-start speed, proves exclusion.
         result = subprocess.run([sys.executable, "-c", program, key, str(tmp_path)], capture_output=True, timeout=90)
         assert result.returncode == 23
     finally:
@@ -434,8 +431,6 @@ async def test_accounts_route_independently_and_explicit_refresh_reimports_crede
         assert "proxy" not in runtime.launch_options
         accounts[0]["proxy"] = "http://replacement.example:8080"
         accounts[0]["cookies"][0]["value"] = "replacement-auth-fixture"
-        # Account update/close_session deliberately invalidates a warm context;
-        # cookie imports are never silently substituted in an active context.
         await pool.close("a")
         refreshed = await pool.acquire("a")
         assert first.context.closed and refreshed.context is not first.context
@@ -480,7 +475,7 @@ async def test_proxy_context_failure_is_redacted_and_releases_account_owner(make
         assert "private-proxy-secret" not in str(error.value) + caplog.text
         assert error.value.__cause__ is None and pool.entry_for("a") is None
         runtime.browser.new_context = create_context
-        assert await pool.acquire("a")  # Failed startup released its OS lock.
+        assert await pool.acquire("a")
     finally:
         await pool.close_all()
 
@@ -513,7 +508,7 @@ async def test_closed_page_blocks_action_until_explicit_context_refresh(make_poo
                 writes.append("must not run")
         assert error.value.reason == "session_expired" and "close_session" in error.value.operator_hint
         assert writes == [] and not entry.lock.locked()
-        assert not entry.context.closed  # The operator chooses when to refresh.
+        assert not entry.context.closed
         await pool.close("a")
         async with pool.session("a") as browser:
             assert browser is not entry.browser_manager
@@ -538,7 +533,7 @@ async def test_disconnected_browser_blocks_action_without_relaunch_or_retry(make
         with pytest.raises(SessionError, match="browser_unavailable") as cold_error:
             await pool.acquire("a")
         assert "Restart the MCP server" in cold_error.value.operator_hint
-        assert runtime.launches == 1  # A server restart creates a new runtime.
+        assert runtime.launches == 1
     finally:
         await pool.close_all()
 
@@ -681,7 +676,7 @@ async def test_shutdown_forces_an_already_closing_session_without_action_lock(ma
             await asyncio.wait_for(closer, 0.5)
             assert entry.context.closed and entry.owner_lock._file is None
             assert runtime.browser.closed and runtime.stopped
-            assert entry.lock.locked()  # The action still owns this lock.
+            assert entry.lock.locked()
             assert pool.entry_for("a") is None and entry.close_done.is_set()
     finally:
         if closer is not None and not closer.done():
@@ -731,8 +726,6 @@ async def test_caller_cancellation_and_forced_shutdown_do_not_swallow_cancellati
                     break
                 await asyncio.sleep(0)
             assert entry.closing
-            # Python 3.10 lacks Task.cancelling(). This task-like object makes
-            # accidental use of it fail, without changing the test runner.
             class CompatibleAsyncio:
                 def __getattr__(self, name):
                     if name == "current_task":
@@ -801,8 +794,8 @@ def test_owned_process_guard_never_signals_reused_pid_or_foreign_process():
     from xuse.browser.sessions import _OwnedBrowserProcesses
     inspector = GuardInspector()
     guard = _OwnedBrowserProcesses.capture(inspector, 10, 200)
-    inspector.rows[11] = (90, 150)  # Old child exited; PID now belongs elsewhere.
-    inspector.rows[12] = (10, 102)  # A renderer created after launch capture.
+    inspector.rows[11] = (90, 150)
+    inspector.rows[12] = (10, 102)
     guard.terminate()
     assert inspector.signaled == [(10, 100), (12, 102)]
     assert inspector.rows == {11: (90, 150), 90: (1, 50)}
@@ -814,7 +807,7 @@ def test_owned_process_guard_never_signals_reused_pid_or_foreign_process():
 def test_owned_process_guard_rejects_stale_parent_pid_from_older_process():
     from xuse.browser.sessions import _OwnedBrowserProcesses
     inspector = GuardInspector()
-    inspector.rows[91] = (10, 99)  # Born before this root; stale PPID ownership.
+    inspector.rows[91] = (10, 99)
     guard = _OwnedBrowserProcesses.capture(inspector, 10, 200)
     guard.terminate()
     assert (91, 99) not in inspector.signaled and 91 in inspector.rows
@@ -996,15 +989,12 @@ async def test_start_cancelled_during_driver_capture_waits_for_owned_handles(mak
 
 
 def _legacy_driver_layout(process):
-    # Playwright <= 1.64 and Patchright: transport lives on the connection.
     from types import SimpleNamespace
     return SimpleNamespace(_impl_obj=SimpleNamespace(
         _connection=SimpleNamespace(_transport=SimpleNamespace(_proc=process))))
 
 
 def _client_driver_layout(process):
-    # Playwright >= 1.65: transport lives on PlaywrightClient, owned by the
-    # context manager whose __aexit__ is installed as the runtime's stop().
     from types import SimpleNamespace
 
     class Manager:
@@ -1032,7 +1022,6 @@ def test_driver_process_rejects_unknown_layouts():
     from xuse.browser.sessions import _driver_process
     assert _driver_process(FakeRuntime()) is None
     assert _driver_process(SimpleNamespace(_impl_obj=SimpleNamespace(_connection=SimpleNamespace()))) is None
-    # A transport that has not spawned its driver yet carries no process.
     assert _driver_process(_legacy_driver_layout(None)) is None
     assert _driver_process(_legacy_driver_layout(SimpleNamespace(pid="10"))) is None
 
@@ -1041,8 +1030,6 @@ def test_driver_process_rejects_unknown_layouts():
 async def test_unrecognized_driver_layout_fails_closed_and_stops_runtime(make_pool):
     from types import SimpleNamespace
     pool, runtime = make_pool()
-    # A real runtime (it has _impl_obj) whose driver process cannot be found
-    # must not launch an untracked authenticated browser.
     runtime._impl_obj = SimpleNamespace(_connection=SimpleNamespace())
     try:
         with pytest.raises(SessionError) as error:
@@ -1071,8 +1058,6 @@ async def test_start_captures_driver_from_client_owned_transport(make_pool, monk
         async def __aexit__(self, *args):
             await fake_stop()
 
-    # Playwright 1.65 has no transport on the connection and installs the
-    # context manager's bound __aexit__ as the runtime's stop().
     runtime._impl_obj = SimpleNamespace(_connection=SimpleNamespace())
     runtime.stop = Manager().__aexit__
     try:
@@ -1116,4 +1101,53 @@ async def test_original_browser_block_is_preserved_when_process_drain_cannot_fin
         assert all(owner._file is not None for owner in pool._stranded_owners)
     finally:
         pool._process_guard = None
+        await pool.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("installed", ["chrome", "msedge", None])
+async def test_a_missing_bundled_browser_falls_back_to_an_installed_one(make_pool, installed):
+    pool, runtime = make_pool()
+    launch, tried = runtime.launch, []
+
+    async def missing(**kwargs):
+        tried.append(kwargs.get("channel"))
+        if kwargs.get("channel") == installed and installed:
+            return await launch(**kwargs)
+        raise RuntimeError("Executable doesn't exist at C:/private/path" if not kwargs.get("channel")
+                           else f"Chromium distribution '{kwargs['channel']}' is not found at C:/private/path")
+
+    runtime.launch = missing
+    try:
+        if installed:
+            assert (await pool.acquire("a")).context
+            assert tried == [None, "chrome", "msedge"][:tried.index(installed) + 1]
+        else:
+            with pytest.raises(SessionError, match="browser_unavailable") as error:
+                await pool.acquire("a")
+            assert "private" not in str(error.value)
+    finally:
+        await pool.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel,message", [
+    ("msedge", "Chromium distribution 'msedge' is not found"), (None, "crashed"),
+    (None, "BrowserType.launch: Target closed\nlogs: Executable doesn't exist"),
+])
+async def test_a_chosen_or_crashing_browser_is_never_replaced(make_pool, channel, message):
+    pool, runtime = make_pool()
+    pool.config_loader.settings.update(mcp={"browser_channel": channel})
+    tried = []
+
+    async def fail(**kwargs):
+        tried.append(kwargs.get("channel"))
+        raise RuntimeError(message)
+
+    runtime.launch = fail
+    try:
+        with pytest.raises(SessionError, match="browser_unavailable"):
+            await pool.acquire("a")
+        assert tried == [channel]
+    finally:
         await pool.close_all()

@@ -30,12 +30,12 @@ class FakeScraper:
         return [
             FakeTweet("1", "ai agents are changing mcp tooling", likes=50),
             FakeTweet("2", "unrelated lunch photo", likes=999),
-            FakeTweet("1", "ai agents are changing mcp tooling", likes=50),  # dup id
+            FakeTweet("1", "ai agents are changing mcp tooling", likes=50),
         ]
 
 
 class FakeLLM:
-    client = object()  # require_llm checks this is not None
+    client = object()
 
     async def generate_text(self, **kwargs):
         return "generated reply text"
@@ -59,8 +59,8 @@ async def test_research_and_stage_stages_relevant_drafts(patched):
     result = await call_tool(patched, "research_and_stage",
                              {"account": "acc1", "keywords": ["ai agents"]})
     assert result["ok"] is True
-    assert result["considered"] == 2          # dup tweet id deduped
-    assert result["skipped_irrelevant"] == 1  # lunch tweet filtered by heuristic
+    assert result["considered"] == 2
+    assert result["skipped_irrelevant"] == 1
     assert len(result["drafts"]) == 1
     assert result["drafts"][0]["text"] == "reply to 1"
     listed = await call_tool(patched, "list_drafts", {"account": "acc1"})

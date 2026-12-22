@@ -40,17 +40,13 @@ def scraped(monkeypatch):
     return calls
 
 
-# ---------------------------------------------------------------------------
-# Handle parsing (pure)
-# ---------------------------------------------------------------------------
-
 
 @pytest.mark.parametrize("value", [
     "nasa", "@nasa", " @nasa ",
     "https://x.com/nasa", "http://x.com/nasa", "x.com/nasa",
     "https://twitter.com/nasa", "https://www.x.com/nasa/",
     "https://mobile.twitter.com/nasa/with_replies",
-    "https://x.com/nasa/status/1234567890",  # tweet URL -> its author
+    "https://x.com/nasa/status/1234567890",
 ])
 def test_accepts_every_documented_profile_form(value):
     assert profile_handle_from(value) == "nasa"
@@ -81,10 +77,6 @@ def test_rejects_app_routes_that_look_like_handles(route):
         profile_handle_from(f"https://x.com/{route}/status/1234567890")
     assert "app route" in str(excinfo.value)
 
-
-# ---------------------------------------------------------------------------
-# Tool contract
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

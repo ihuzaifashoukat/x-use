@@ -29,14 +29,11 @@ def test_corrupt_settings_sets_error_attr_and_logs_loudly(tmp_path, caplog):
     with caplog.at_level(logging.ERROR, logger="xuse.core.config_loader"):
         loader = ConfigLoader(settings_file=settings_file, accounts_file=accounts_file)
 
-    # Boot semantics unchanged: defaults, no exception.
     assert loader.get_settings() == {}
     assert loader.get_accounts_config() == []
-    # ...but the corruption is surfaced on the instance...
     assert loader.settings_error is not None
     assert str(settings_file) in loader.settings_error
-    assert loader.accounts_error is None  # the valid file carries no error
-    # ...and logged loudly (error level, named file, parse detail).
+    assert loader.accounts_error is None
     loud = [r for r in caplog.records if r.levelno >= logging.ERROR
             and "settings.json" in r.getMessage()]
     assert loud, "expected a loud error log for the corrupt settings file"

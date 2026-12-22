@@ -38,7 +38,7 @@ class SessionError(Exception):
 class SessionEntry:
     """One warm browser session plus its serialization lock."""
 
-    browser_manager: Any  # BrowserManager (or a compatible fake in tests)
+    browser_manager: Any
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     last_used: float = field(default_factory=time.monotonic)
 
@@ -74,8 +74,6 @@ class SessionPool:
         self._start_finished: Dict[str, asyncio.Event] = {}
         self._create_lock: Optional[asyncio.Lock] = None
         self._reaper_task: Optional[asyncio.Task] = None
-        # Strong references to fire-and-forget cleanup tasks (orphaned-browser
-        # closes) so they can't be GC'd mid-close during shutdown.
         self._bg_tasks: set = set()
         self._closed = False
 
@@ -92,8 +90,6 @@ class SessionPool:
             if isinstance(raw, dict) and raw.get("account_id") == account_id:
                 return normalize_account_dict(raw)
         raise SessionError(f"Unknown account '{account_id}' — not present in config/accounts.json.")
-
-    # -- lifecycle ---------------------------------------------------------
 
     async def acquire(self, account_id: str) -> SessionEntry:
         """Return the warm session for ``account_id``, creating it lazily."""
@@ -119,7 +115,7 @@ class SessionPool:
             return entry
         if self._create_lock is None:
             self._create_lock = asyncio.Lock()
-        async with self._create_lock:  # serialize cold starts per pool
+        async with self._create_lock:
             if self._closed:
                 raise SessionError("Session pool is closed.")
             self._check_generation(account_id, generation)
@@ -160,8 +156,6 @@ class SessionPool:
             if self._account_generations.get(account_id, 0) != generation:
                 entry.lock.release()
                 self._check_generation(account_id, generation)
-            # A close may start after acquire returned but before this waiter
-            # obtains the action lock. Never hand out that dying browser.
             if self._entries.get(account_id) is entry and account_id not in self._closing:
                 break
             entry.lock.release()
@@ -196,8 +190,6 @@ class SessionPool:
             try:
                 await asyncio.shield(cleanup)
             except asyncio.CancelledError:
-                # Cancelling a waiter cannot stop a driver-close thread. Keep
-                # acquisition blocked until that thread has actually finished.
                 await cleanup
                 raise
             finally:
@@ -206,8 +198,6 @@ class SessionPool:
         except Exception:
             logger.exception("Error closing browser session for '%s'.", account_id)
         finally:
-            # Cancellation can land after the lock waiter acquired the lock
-            # but before the close coroutine resumed to record ownership.
             if lock_waiter is not None and lock_waiter.done() and not lock_waiter.cancelled():
                 locked = lock_waiter.result()
             for waiter in (lock_waiter, force_waiter):
@@ -248,8 +238,6 @@ class SessionPool:
         self._reaper_task = None
         if task is not None and not task.done():
             task.cancel()
-            # The task may belong to an already-closed loop when close_all is
-            # driven from a fresh loop in main()'s finally block.
             with suppress(asyncio.CancelledError, RuntimeError):
                 await task
         for account_id in list(self._entries.keys()):
@@ -257,8 +245,6 @@ class SessionPool:
         if self._config_close_tasks:
             await asyncio.shield(asyncio.gather(
                 *tuple(self._config_close_tasks.values()), return_exceptions=True))
-
-    # -- internals ----------------------------------------------------------
 
     async def _cold_start(self, account_id: str) -> SessionEntry:
         account_dict = self.find_account_dict(account_id)
@@ -268,14 +254,9 @@ class SessionPool:
                 manager = self._browser_factory(account_dict)
             else:
                 manager = BrowserManager(account_config=account_dict, config_loader=self.config_loader)
-            manager.get_driver()  # starts the browser and applies cookie login
+            manager.get_driver()
             return manager
 
-        # Shield the startup thread from the timeout: wait_for cannot kill a
-        # running thread, and an unshielded cancellation would drop the future
-        # — the browser would eventually start with no handle and leak. The
-        # done callback closes any browser that finishes after its waiter went
-        # away (timeout OR cancellation of the acquiring task).
         start_future = asyncio.ensure_future(asyncio.to_thread(_start))
         try:
             manager = await asyncio.wait_for(
@@ -288,10 +269,6 @@ class SessionPool:
                 f"{self.cold_start_timeout_seconds:.0f}s."
             ) from None
         except asyncio.CancelledError:
-            # The waiter was cancelled (client disconnect, server shutdown)
-            # while the shielded startup thread kept running: close whatever
-            # browser it eventually delivers instead of leaking an untracked
-            # Chrome/chromedriver pair invisible to the pool and the reaper.
             start_future.add_done_callback(self._close_late_started_browser)
             raise
         except SessionError:
@@ -309,7 +286,7 @@ class SessionPool:
         try:
             manager = future.result()
         except Exception:
-            return  # startup failed on its own — nothing to close
+            return
         logger.warning("Cold start finished after the timeout; closing the orphaned browser.")
         try:
             asyncio.get_running_loop()
@@ -339,7 +316,7 @@ class SessionPool:
                 now = time.monotonic()
                 for account_id, entry in list(self._entries.items()):
                     if entry.lock.locked():
-                        continue  # in use — never reap mid-action
+                        continue
                     if now - entry.last_used > self.idle_timeout_seconds:
                         logger.info("Reaping idle browser session for account '%s'.", account_id)
                         await self.close(account_id)

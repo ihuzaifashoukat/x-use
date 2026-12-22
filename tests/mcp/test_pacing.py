@@ -24,14 +24,13 @@ from xuse.mcp.executor import Ctx, ToolError
 from xuse.mcp.sessions import SessionPool
 from xuse.models import ActionConfig
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     FakeBrowserFactory,
     FakeMetrics,
     make_account,
 )
 
 MIN_DELAY_SECONDS = 1
-# Tolerance below the full delay: scheduling jitter must never eat ~15%.
 PACE_TOLERANCE = 0.85
 
 
@@ -107,10 +106,6 @@ def paced_ctx(make_config_loader, tmp_path):
     return ctx
 
 
-# ---------------------------------------------------------------------------
-# 1. Pacing marks attempts, not just successes
-# ---------------------------------------------------------------------------
-
 
 @pytest.mark.asyncio
 async def test_failed_write_marks_the_attempt_timestamp(paced_ctx, publisher_instances, monkeypatch):
@@ -168,10 +163,6 @@ async def test_failed_attempts_mark_pacing_timestamp_on_every_exec_path(
 
     await paced_ctx.session_pool.close_all()
 
-
-# ---------------------------------------------------------------------------
-# 2. Pacing is atomic per account under concurrency
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

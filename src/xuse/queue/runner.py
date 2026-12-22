@@ -83,16 +83,11 @@ class QueueRunner:
             logger.info("Drain already in progress; refusing a concurrent drain.")
             return DrainReport(account=account_id, already_running=True)
         async with self._drain_lock:
-            # Explicit None check: max_actions=0 must clamp to a single
-            # action, not silently fall back to the configured default.
             budget = max(1, int(
                 self.config.max_actions_per_run if max_actions is None else max_actions))
             report = DrainReport(account=account_id)
             if account_id:
                 if self.account_filter is not None and not self.account_filter(account_id):
-                    # Paused means frozen, not condemned: an explicit drain on
-                    # an inactive account executes nothing and leaves every
-                    # item pending with its attempts untouched.
                     report.skipped_inactive = len(
                         self.store.list(account=account_id, status="pending"))
                     logger.info("Drain of inactive account '%s' skipped (%d item(s) left pending).",
@@ -122,8 +117,6 @@ class QueueRunner:
                 report.skipped_cap += 1
                 continue
             if self.already_done is not None and self.already_done(item.dedup_key):
-                # Executed outside the queue; still counts toward today's cap
-                # (the action really happened today, via another path).
                 self.store.set_status(item.queue_id, "done",
                                       completed_at=self.now_fn().isoformat())
                 continue
@@ -137,14 +130,9 @@ class QueueRunner:
                 await self.sleep_fn(self.jitter_fn(
                     float(self.config.min_delay_seconds),
                     float(self.config.max_delay_seconds)))
-            # Re-validate after the pacing window: cancel_queued_action may
-            # have cancelled the item while we slept — never execute work
-            # whose status moved away from pending.
             if self.store.get(item.queue_id).status != "pending":
                 report.skipped += 1
                 continue
-            # Other MCP calls can pause the account or execute this exact work
-            # during pacing. Recheck both gates before claiming the item.
             if self.account_filter is not None and not self.account_filter(account_id):
                 report.skipped_inactive += len(self.store.list(account=account_id, status="pending"))
                 return
@@ -160,25 +148,16 @@ class QueueRunner:
                     error.action_id = result.get("action_id") if isinstance(result, dict) else None
                     raise error
             except asyncio.CancelledError as e:
-                # The external action may have landed before cancellation.
-                # A later drain must not replay an unconfirmed write.
                 try:
                     self.store.set_status(item.queue_id, "failed", last_error=
                         "Interrupted action: outcome unconfirmed. Inspect X and account safety before enqueueing again.",
                         action_id=getattr(e, "action_id", None))
                 except Exception:
-                    # Preserve cancellation and its action ID. The persisted
-                    # processing record already stops replay after restart.
                     logger.exception("Queue outcome persistence failed during cancellation.")
                 raise
             except Exception as e:
-                # Sanitize BEFORE persisting/reporting: executor errors can
-                # carry proxy credentials (cold-start failures), and last_error
-                # lands in ok:true responses and the on-disk queue JSONL.
                 message = sanitize_text(e)
                 action_id = getattr(e, "action_id", None)
-                # Only an explicit local preflight refusal proves no external
-                # write started. Generic errors/timeouts are not retry proof.
                 retryable = (not action_id and
                              getattr(e, "reason", None) in
                              {"cooldown", "minute_budget", "daily_budget", "account_busy"})

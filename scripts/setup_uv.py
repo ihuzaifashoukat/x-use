@@ -19,10 +19,8 @@ import sys
 from pathlib import Path
 from typing import Optional, Sequence
 
-# Deliberately pin the bootstrap tool; update alongside lock/tooling review.
 UV_VERSION = "0.12.23"
 DEFAULT_PYTHON = "3.12"
-# 3.11.5 is the floor of soupsieve's patched releases (pyproject requires-python).
 MIN_VALIDATED_PYTHON = (3, 11, 5)
 MAX_VALIDATED_PYTHON = (3, 14)
 DEFAULT_SETTINGS = {
@@ -114,7 +112,6 @@ def _python_target(requested: Optional[str], environment_python: Path) -> str:
 
 
 def _inside_project(root: Path, path: Path) -> None:
-    # Do not silently replace an environment/cache symlink pointing elsewhere.
     if not path.resolve().is_relative_to(root):
         raise SetupError("The setup environment or cache points outside this checkout. "
                          "Choose a checkout with local .venv and .cache directories.")
@@ -160,8 +157,6 @@ def _bootstrap_config(root: Path, config_root: Optional[Path] = None) -> None:
             continue
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            # Exclusive creation never overwrites existing user configuration,
-            # even when another installer creates it concurrently.
             descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(descriptor, "wb") as stream:
                 stream.write(source.read_bytes() if source is not None else default_bytes)

@@ -42,7 +42,6 @@ async def test_notifications_options_forwarded_once_with_unknown_state(notificat
 @pytest.mark.parametrize("arguments", [{"limit": 0}, {"limit": 51}, {"view": "verified"}, {"view": "Mentions"}])
 async def test_notifications_invalid_options_fail_before_browser(notifications_server, arguments):
     env = notifications_server
-    # The protocol validates Literal values before invoking the handler.
     response = await wire_call(env.server, "get_notifications", {"account": "a", **arguments})
     assert response.is_error
     assert env.pool.started == 0 and env.pool.browser.calls == []

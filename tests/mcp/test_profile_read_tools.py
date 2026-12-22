@@ -73,14 +73,11 @@ def profile_server(make_config_loader, tmp_path, monkeypatch):
             return {"success": True}
 
         async def unlock_messages(self, pin):
-            # The secret is validated at the fake boundary without recording it.
             assert pin.isdigit() and 4 <= len(pin) <= 12
             self.read("unlock_messages")
             return {"success": True}
 
     class Pool:
-        # A warm pool deliberately does not recheck activation itself. The
-        # shared MCP boundary must stop reads before reserving or acquiring it.
         backend = "patchright"
         idle_timeout_seconds = 600
 
@@ -338,3 +335,12 @@ async def test_expired_browser_session_returns_safe_recovery_and_pauses_other_pr
     assert env.pool.started == 1 and len(env.pool.browser.calls) == 1
     assert env.ctx.safety_store.status("a")["daily_used"] == {"read": 1}
     assert_no_staged_work(env)
+
+
+@pytest.mark.asyncio
+async def test_a_browser_that_cannot_start_says_how_to_fix_it(profile_server):
+    profile_server.pool.browser.failure = SessionError("browser_unavailable")
+    result = await call_tool(profile_server.server, "get_profile_context", {"account": "a", "profile": "ada"})
+    error = assert_error_envelope(result)
+    assert error["reason"] == "browser_unavailable"
+    assert "patchright install chromium" in error["recovery"] and "browser_channel" in error["recovery"]

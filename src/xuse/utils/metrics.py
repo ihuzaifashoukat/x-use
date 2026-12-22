@@ -27,7 +27,6 @@ class MetricsRecorder:
     def __init__(self, account_id: str, config_loader: ConfigLoader):
         self.account_id = account_id
         self.config_loader = config_loader
-        # Paths
         project_root = PROJECT_ROOT
         self.metrics_dir = project_root / 'data' / 'metrics'
         self.metrics_dir.mkdir(parents=True, exist_ok=True)
@@ -35,7 +34,6 @@ class MetricsRecorder:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         self.summary_path = self.metrics_dir / f'{self.account_id}.json'
         self.events_path = self.logs_dir / f'{self.account_id}.jsonl'
-        # Cached summary
         self.summary: Dict[str, Any] = self._load_summary()
 
     def _default_summary(self) -> Dict[str, Any]:
@@ -106,8 +104,6 @@ class MetricsRecorder:
             f.write(json.dumps(payload, ensure_ascii=False) + '\n')
 
     def _flush_summary(self):
-        # Temp file + os.replace (same directory): a crash mid-flush can
-        # never leave a truncated summary that would silently zero counters.
         tmp_path = self.summary_path.with_name(self.summary_path.name + '.tmp')
         tmp_path.write_text(json.dumps(self.summary, ensure_ascii=False, indent=2), encoding='utf-8')
         os.replace(tmp_path, self.summary_path)

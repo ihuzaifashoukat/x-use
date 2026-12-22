@@ -21,8 +21,6 @@ async def test_package_smoke_canonicalizes_temp_root_and_isolates_home(
 ):
     from xuse.core import local_state
 
-    # A noncanonical temp alias exposes the regression on every OS; real
-    # symlink aliases are separately exercised where the OS permits them.
     nested = tmp_path / "nested"
     nested.mkdir()
     temporary = nested / ".."
@@ -44,8 +42,6 @@ async def test_package_smoke_canonicalizes_temp_root_and_isolates_home(
         return {"cli_help": "passed"}
 
     def prepare_private_file(path):
-        # Reject a noncanonical path just as private_state_file rejects
-        # /var on macOS before its symlinked ancestor can be traversed.
         assert path == tmp_path.resolve() / "private-fixture" / ".bootstrap"
         path.parent.mkdir()
         observed.append("private")
@@ -109,7 +105,6 @@ async def test_smoke_accepts_os_temp_symlink_without_weakening_private_state(tmp
         alias.symlink_to(target, target_is_directory=True)
     except OSError:
         pytest.skip("Directory symlinks are unavailable for this user.")
-    # The production guard must continue refusing user-supplied linked paths.
     with pytest.raises(PrivateStateError):
         private_state_file(alias / "refused")
 

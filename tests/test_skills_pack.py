@@ -16,7 +16,6 @@ yaml = pytest.importorskip("yaml", reason="pyyaml is a dev dependency")
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = {"x-use", "x-use-setup", "x-use-engage", "x-use-content", "x-use-review", "x-use-threads", "x-use-inbox"}
 
-# agentskills.io spec plus Anthropic's platform constraints.
 MAX_NAME = 64
 MAX_DESCRIPTION = 1024
 RESERVED_IN_NAME = ("anthropic", "claude")

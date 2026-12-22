@@ -21,7 +21,7 @@ def test_explicit_home_wins_over_package_checkout_and_working_directory(tmp_path
     result = probe(elsewhere, str(data))
     assert result.returncode == 0, result.stderr
     assert [Path(value) for value in json.loads(result.stdout)] == [data, data / "config"]
-    assert not data.exists()  # Import alone does not create account data.
+    assert not data.exists()
 
 
 @pytest.mark.parametrize("value", ["relative/data", "${X_USE_HOME}"])

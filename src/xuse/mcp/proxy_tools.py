@@ -61,8 +61,6 @@ async def _close_proxy_probe_locked(ctx) -> bool:
             return False
         if getattr(ctx, "_proxy_probe_pool", None) is pool:
             ctx._proxy_probe_pool = None
-    # A timed-out/cancelled Selenium call continues in its worker thread. Do
-    # not race that thread with another quit call or lose its retained owner.
     worker = getattr(ctx, "_proxy_probe_task", None)
     if worker is not None:
         if not worker.done():
@@ -102,8 +100,6 @@ def _has_retained_probe(ctx):
 
 async def close_proxy_probe(ctx) -> bool:
     """Wait for an active probe, then retry its own retained runtime cleanup."""
-    # A pool's direct browser launch is not an account startup task. Waiting
-    # for its probe lock prevents shutdown from racing resource publication.
     async with _probe_lock(ctx):
         return await _close_proxy_probe_locked(ctx)
 
@@ -115,11 +111,7 @@ async def _probe_async_proxy(ctx, backend: str, proxy: dict) -> Dict[str, Any]:
             raise ToolError("A previous proxy probe has unconfirmed cleanup; restart the server before another probe.")
         pool_type = PatchrightSessionPool if backend == "patchright" else PlaywrightSessionPool
         pool = pool_type(ctx.config_loader)
-        # Synthetic probes are not account entries. Keep their idle reaper
-        # beyond the bounded probe deadline even if account TTL is very short.
         pool.idle_timeout_seconds = max(pool.idle_timeout_seconds, 120)
-        # Retain before any resource-producing await. Failed/cancelled cleanup
-        # keeps the owner reachable and blocks subsequent probe launches.
         ctx._proxy_probe_pool = pool
         started = time.monotonic()
         try:
@@ -337,8 +329,6 @@ def register_proxy_tools(server, ctx: Ctx) -> None:
                 async_proxy = resolve_account_proxy(ctx.config_loader, raw)
                 if async_proxy is None:
                     raise ToolError("No effective proxy configured; a proxy probe will not use a direct connection.")
-                # Server is already separated from userinfo by the strict async
-                # resolver; never interpolate its username/password into output.
                 display = async_proxy["server"]
                 if "username" in async_proxy or "password" in async_proxy:
                     scheme, _, authority = display.partition("://")

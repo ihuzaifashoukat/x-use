@@ -12,7 +12,7 @@ import pytest
 
 from xuse.mcp.drafts import DraftStore
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     FakeMetrics,
     accounts,
     assert_error_envelope,
@@ -70,7 +70,6 @@ async def test_write_tool_returns_draft_and_executes_nothing(mcp_server, browser
     assert "hello world" in result["preview"]
     assert isinstance(result["draft_id"], str) and result["draft_id"]
 
-    # Nothing executed: no browser cold start, no warm session.
     assert browser_factory.created == []
     assert list(session_pool.active_accounts) == []
 
@@ -87,7 +86,6 @@ async def test_approve_draft_executes_exactly_once(mcp_server, stubbed_ctx, publ
     assert total_publisher_calls(publisher_instances) == 1
     assert publisher_instances[0].calls[0]["text"] == "review me"
 
-    # Second approval is rejected and executes nothing more.
     again = await call_tool(mcp_server, "approve_draft", {"draft_id": draft["draft_id"]})
     error = assert_error_envelope(again, "already executed")
     assert error["type"] == "ToolError"
@@ -103,7 +101,6 @@ async def test_quote_post_draft_carries_target_and_legacy_backend_refuses_it(mcp
     assert draft["payload"]["quote_tweet_url"] == quoted
     assert quoted in draft["preview"]
 
-    # Selenium cannot open the quote composer; never post the text as a plain post.
     approved = await call_tool(mcp_server, "approve_draft", {"draft_id": draft["draft_id"]})
     assert_error_envelope(approved, "Quote posts require")
     assert total_publisher_calls(publisher_instances) == 0
@@ -136,7 +133,6 @@ async def test_drafts_persist_to_tmp_jsonl_and_reload(
 ):
     draft = await call_tool(mcp_server, "post_tweet", {"account": "acc1", "text": "persist me"})
 
-    # The draft was appended to the JSONL persistence file as pending.
     assert drafts_path.is_file()
     lines = [json.loads(ln) for ln in drafts_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     pending = [ln for ln in lines if ln["draft_id"] == draft["draft_id"]]
@@ -144,14 +140,12 @@ async def test_drafts_persist_to_tmp_jsonl_and_reload(
     assert pending[-1]["action"] == "post_tweet"
     assert pending[-1]["payload"]["text"] == "persist me"
 
-    # A fresh store over the same file sees the pending draft (restart survival).
     reloaded = DraftStore(drafts_path)
     assert reloaded.get(draft["draft_id"]).status == "pending"
 
     approved = await call_tool(mcp_server, "approve_draft", {"draft_id": draft["draft_id"]})
     assert approved["ok"] is True
 
-    # Status transitions were appended too; last write wins on reload.
     reloaded_after = DraftStore(drafts_path)
     assert reloaded_after.get(draft["draft_id"]).status == "executed"
 

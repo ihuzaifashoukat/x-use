@@ -176,8 +176,6 @@ async def test_native_waits_for_hydrating_rows_and_preserves_system_notice(app):
 async def test_native_changed_tab_during_snapshot_refuses_rows(app):
     setup(app)
     app.document("/notifications", '<section data-testid="primaryColumn">' + tabs() + notification() + '</section>')
-    # Change the selected view atomically during row extraction. The final
-    # verifier must refuse the stale snapshot even though the route is intact.
     from xuse.browser import notifications
     original = notifications._WINDOW
     changed = original.replace('const cards=', '''root.querySelector('[href="/notifications"]').setAttribute('aria-selected','false');

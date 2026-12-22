@@ -24,8 +24,6 @@ def _cookies(**expiry_kwargs):
     ]
 
 
-# --- check_cookie_data: session-cookie expiry conventions -------------------
-
 
 def test_expires_minus_one_is_a_valid_session_cookie():
     """Puppeteer exports use expires: -1 for session cookies; on Windows
@@ -77,8 +75,6 @@ def test_cookie_check_reports_malformed_account_rows(account):
     assert checks[0].detail == "account configuration must be an object"
 
 
-# --- doctor LLM check mirrors build_client resolution -----------------------
-
 
 def test_placeholder_env_shadowing_config_key_is_a_fail(monkeypatch):
     """Repro of the hunt finding: .env still has the wizard placeholder and
@@ -90,7 +86,7 @@ def test_placeholder_env_shadowing_config_key_is_a_fail(monkeypatch):
     assert len(checks) == 1
     assert checks[0].status == "FAIL"
     assert "placeholder" in checks[0].detail.lower()
-    assert "OPENAI_API_KEY" in checks[0].detail  # names the effective source
+    assert "OPENAI_API_KEY" in checks[0].detail
 
 
 def test_placeholder_variants_are_rejected(monkeypatch):
@@ -123,14 +119,12 @@ def test_no_key_anywhere_is_a_skip():
     assert checks[0].status == "SKIP"
 
 
-# --- clients side: shared placeholder detection + honest source -------------
-
 
 def test_is_placeholder_key_recognition():
     from xuse.core.llm_service.clients import is_placeholder_key
 
     assert is_placeholder_key("openai_api_key", "YOUR_OPENAI_API_KEY")
-    assert is_placeholder_key("openai_api_key", "your_openai_api_key")  # case-insensitive
+    assert is_placeholder_key("openai_api_key", "your_openai_api_key")
     assert is_placeholder_key("openai_api_key", "your-key")
     assert is_placeholder_key("openai_api_key", "sk-...")
     assert is_placeholder_key("openai_api_key", "changeme")
@@ -148,5 +142,5 @@ def test_build_client_disabled_by_placeholder_env_reports_honest_source(
     monkeypatch.setenv("OPENAI_API_KEY", "YOUR_OPENAI_API_KEY")
     loader = make_config_loader(settings={"llm": {"api_key": "sk-real-config"}}, accounts=[])
     client, resolved = clients_module.build_client(loader)
-    assert client is None  # env placeholder shadows the valid config key
+    assert client is None
     assert resolved["key_source"] == "env var OPENAI_API_KEY"

@@ -1,7 +1,7 @@
 """Support tool tests: draft listing/rejection, run status, account health."""
 import pytest
 
-from helpers import (  # noqa: F401 — imported fixtures register for this module
+from helpers import (  # noqa: F401
     accounts,
     assert_error_envelope,
     browser_factory,
@@ -54,7 +54,7 @@ async def test_list_drafts_newest_first_and_filter(mcp_server):
     second = await make_draft(mcp_server, text="two")
     result = await call_tool(mcp_server, "list_drafts", {"status": "pending"})
     assert result["ok"] is True and result["total"] == 2
-    assert result["drafts"][0]["draft_id"] == second  # newest first
+    assert result["drafts"][0]["draft_id"] == second
     filtered = await call_tool(mcp_server, "list_drafts", {"account": "acc2"})
     assert filtered["total"] == 0
 
@@ -132,9 +132,9 @@ async def test_health_reports_invalid_config_instead_of_failing(
     from xuse.mcp.server import create_server
     from xuse.mcp.sessions import SessionPool
 
-    from helpers import make_account  # local import: not a fixture here
+    from helpers import make_account
 
-    bad = make_account("bad1", target_keywords="not-a-list")  # List[str] expected
+    bad = make_account("bad1", target_keywords="not-a-list")
     loader = make_config_loader(settings={}, accounts=[bad])
     pool = SessionPool(loader, browser_factory=browser_factory)
     server = create_server(config_loader=loader, session_pool=pool,

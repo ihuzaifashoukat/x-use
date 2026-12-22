@@ -85,8 +85,6 @@ async def audit(directory, python):
             assert tool.input_schema['type']=='object'
             args={key:sample(tool.input_schema['properties'][key])
                   for key in tool.input_schema.get('required',[])}
-            # No account exists, and these controls prevent configuration or
-            # network mutations even for account-independent optional tools.
             if tool.name=='add_account':
                 args={'account_id':'../invalid'}
             elif tool.name=='add_proxy':
@@ -105,7 +103,6 @@ async def audit(directory, python):
         for name in ('get_account','get_account_health','get_metrics','get_account_safety'):
             await call(session,name,{'account':'audit'})
         await call(session,'pause_account_actions',{'account':'audit'})
-        # Resume would start an authenticated browser; tested offline elsewhere.
         await call(session,'add_proxy',{'pool':'audit','proxy_url':'http://127.0.0.1:9'})
         await call(session,'list_proxies')
         await call(session,'remove_proxy',{'pool':'audit','proxy_url':'http://127.0.0.1:9','confirm':True})
@@ -189,9 +186,6 @@ def main():
     parser.add_argument('--report',type=Path,required=True)
     args=parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='xuse-protocol-audit-') as temporary:
-        # macOS may return a /var path whose parent is a system symlink.
-        # Canonicalize only this directory we created; production state paths
-        # still reject links rather than silently resolving operator inputs.
         directory=Path(temporary).resolve()
         report=asyncio.run(audit(directory,args.python))
     args.report.parent.mkdir(parents=True,exist_ok=True)

@@ -26,7 +26,6 @@ FONT_DIRS = [
     "/usr/share/fonts/TTF",
 ]
 
-# Preferred face first, then per-platform stand-ins.
 FALLBACKS = {
     "seguibl.ttf": ["Arial Black.ttf", "ariblk.ttf", "DejaVuSans-Bold.ttf"],
     "segoeuib.ttf": ["Arial Bold.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"],

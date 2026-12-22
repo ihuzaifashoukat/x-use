@@ -46,7 +46,6 @@ def run(
     TwitterOrchestrator itself has no scoping support; --account/--pipeline are
     applied here as in-memory filters/overrides on the loaded config.
     """
-    # Lazy import: pulls in selenium and configures logging at module import time.
     from xuse.orchestrator import TwitterOrchestrator
 
     if pipeline is not None and pipeline not in PIPELINE_FLAGS:
@@ -141,8 +140,6 @@ def skills_install(
     try:
         result = install_skills(force=force)
     except Exception as e:
-        # Partial/broken install (e.g. xuse.skills_pack absent): same
-        # remediation message as the empty-pack branch, never a traceback.
         typer.secho(f"No bundled skills found (broken install?). ({e})",
                     fg=typer.colors.RED, err=True)
         raise typer.Exit(1)

@@ -2,7 +2,7 @@
 import pytest
 
 from xuse.browser.errors import BrowserActionError
-from test_messaging_dom import app, native_browser, entry  # noqa: F401 - intercepted browser fixtures
+from test_messaging_dom import app, native_browser, entry  # noqa: F401
 
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")

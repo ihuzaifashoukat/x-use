@@ -31,16 +31,10 @@ from .constants import API_KEY_PLACEHOLDERS
 
 logger = logging.getLogger(__name__)
 
-# Probed without importing the SDK. `import openai` costs roughly three seconds
-# and every process start paid it, including MCP stdio boot, where the client on
-# the other end is waiting on the handshake before it will ask for anything.
-# Nothing in this module needs the SDK until a client is actually constructed,
-# so the import moved down to that one spot.
 OPENAI_AVAILABLE = importlib.util.find_spec("openai") is not None
 
 DEFAULT_MODEL = "gpt-4o-mini"
 
-# Legacy per-provider keys that are now ignored (warned about once per build).
 _LEGACY_IGNORED_KEYS = (
     "gemini_api_key",
     "azure_openai_api_key",
@@ -50,12 +44,9 @@ _LEGACY_IGNORED_KEYS = (
 )
 
 
-# Placeholder markers: values containing these are template stubs, not keys.
-# Shared with doctor so a placeholder that disables the runtime client is
-# reported the same way on both sides.
 _PLACEHOLDER_MARKERS = (
-    "YOUR_",      # YOUR_OPENAI_API_KEY, YOUR_KEY_HERE, ...
-    "YOUR-",      # your-key, your-api-key, ...
+    "YOUR_",
+    "YOUR-",
     "CHANGEME",
     "CHANGE_ME",
     "CHANGE-ME",
@@ -110,7 +101,7 @@ def build_client(config_loader: ConfigLoader) -> Tuple[Optional[Any], Dict[str, 
     Returns (client_or_None, resolved) where resolved is the secret-free
     dict {"model", "base_url", "key_source"}.
     """
-    load_env()  # idempotent; no-op when no .env file exists
+    load_env()
 
     llm_block = config_loader.get_setting("llm", {}) or {}
     if not isinstance(llm_block, dict):
@@ -143,7 +134,7 @@ def build_client(config_loader: ConfigLoader) -> Tuple[Optional[Any], Dict[str, 
             key_source)
         return None, resolved
     try:
-        from openai import AsyncOpenAI  # deferred, see OPENAI_AVAILABLE above
+        from openai import AsyncOpenAI
 
         client = AsyncOpenAI(api_key=api_key, base_url=base_url)
         logger.info(

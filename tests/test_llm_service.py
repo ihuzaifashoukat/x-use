@@ -59,7 +59,7 @@ async def test_uses_configured_model_and_builds_messages(monkeypatch, make_confi
     assert text == "some text"
     call = client.chat.completions.calls[0]
     assert call["model"] == "cfg-model"
-    assert call["max_tokens"] == 1200  # default (reasoning-model headroom)
+    assert call["max_tokens"] == 1200
     assert call["messages"] == [
         {"role": "system", "content": "be terse"},
         {"role": "user", "content": "write a post"},
@@ -100,7 +100,7 @@ async def test_empty_content_returns_empty_and_warns(monkeypatch, make_config_lo
         text = await service.generate_text("hi")
     assert text == ""
     assert any("empty content" in r.message for r in caplog.records)
-    assert len(client.chat.completions.calls) == 1  # finish_reason=stop: no retry
+    assert len(client.chat.completions.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -113,7 +113,7 @@ async def test_length_starvation_retries_with_bigger_budget(monkeypatch, make_co
     assert text == "recovered reply"
     first, second = client.chat.completions.calls
     assert first["max_tokens"] == 150
-    assert second["max_tokens"] == 1200  # max(2*150, 1200)
+    assert second["max_tokens"] == 1200
 
 
 @pytest.mark.asyncio

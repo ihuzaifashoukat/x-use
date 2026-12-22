@@ -6,7 +6,7 @@ from xuse import skills_installer as si
 def test_install_copies_all_skills_to_both_targets(tmp_path):
     result = si.install_skills(home=tmp_path)
     names = {name for name, _ in si.packaged_skills()}
-    assert names  # sanity: pack exists
+    assert names
     for name in names:
         for target in si.SKILL_TARGETS:
             skill_file = tmp_path / target / name / "SKILL.md"

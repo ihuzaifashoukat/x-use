@@ -2,7 +2,7 @@
 validated through the atomic writer. Fakes only — no browser."""
 import pytest
 
-from helpers import assert_error_envelope, call_tool  # noqa: F401 (fixtures)
+from helpers import assert_error_envelope, call_tool  # noqa: F401
 from helpers import accounts, browser_factory, config_loader, draft_store  # noqa: F401
 from helpers import drafts_path, mcp_server, mcp_settings, queue_store, session_pool  # noqa: F401
 
@@ -45,4 +45,4 @@ async def test_persona_over_4000_chars_rejected(mcp_server):
 @pytest.mark.asyncio
 async def test_accounts_without_persona_still_valid(mcp_server):
     result = await call_tool(mcp_server, "get_account", {"account": "acc1"})
-    assert result["ok"] is True  # existing fixture account has no persona
+    assert result["ok"] is True

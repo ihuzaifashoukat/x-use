@@ -3,7 +3,6 @@ import logging
 import sys
 from typing import Optional, List
 
-# Adjust import paths to support running as a script
 try:
     from ...core.llm_service import LLMService
     from ...core.config_loader import ConfigLoader
@@ -37,8 +36,8 @@ class TweetAnalyzer:
     def __init__(self, llm_service: LLMService, account_config: Optional[AccountConfig] = None):
         _ensure_logging(llm_service.config_loader)
         self.llm_service = llm_service
-        self.account_config = account_config  # For account-specific LLM settings if needed
-        self.config_loader = llm_service.config_loader  # Reuse config loader
+        self.account_config = account_config
+        self.config_loader = llm_service.config_loader
 
     def _resolve_llm_settings(self, custom: Optional[LLMSettings], default_for: str = "thread") -> LLMSettings:
         if custom:
@@ -48,13 +47,11 @@ class TweetAnalyzer:
                 s = self.account_config.action_config.llm_settings_for_thread_analysis
                 if s:
                     return s
-        # Fallbacks from global
         global_action_config = self.config_loader.get_twitter_automation_setting("action_config", {})
         if global_action_config:
             if default_for == "thread":
                 d = global_action_config.get("llm_settings_for_thread_analysis", {})
                 return LLMSettings(**d) if d else LLMSettings()
-        # Absolute fallback
         return LLMSettings(max_tokens=70, temperature=0.2, service_preference="gemini")
 
     def _account_keywords(self) -> List[str]:

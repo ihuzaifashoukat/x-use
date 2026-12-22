@@ -58,26 +58,17 @@ class Ctx:
     queue_config: Optional[QueueConfig] = None
     queue_runner: Optional[QueueRunner] = None
     safety_store: Any = None
+    read_cache: Any = None
     outreach_store: Any = None
     thread_store: Any = None
 
 
-# ---------------------------------------------------------------------------
-# Error sanitizing (NFR-2: never echo cookies, API keys, proxy credentials)
-# ---------------------------------------------------------------------------
-
-# Re-export the shared whole-userinfo masker (xuse.utils.sanitize); the queue
-# runner uses it directly for last_error persistence.
 from xuse.utils.sanitize import sanitize_text  # noqa: F401
 
 
 def error_envelope(exc_type: str, message: Any) -> Dict[str, Any]:
     return {"ok": False, "error": {"type": exc_type, "message": sanitize_text(message)}}
 
-
-# ---------------------------------------------------------------------------
-# Account / config resolution
-# ---------------------------------------------------------------------------
 
 
 def default_account_id(ctx: Ctx) -> str:
@@ -94,7 +85,7 @@ def default_account_id(ctx: Ctx) -> str:
 def resolve_account(ctx: Ctx, account: Optional[str]) -> Tuple[str, Dict[str, Any], AccountConfig]:
     """Return (account_id, normalized raw dict, validated AccountConfig)."""
     account_id = account or default_account_id(ctx)
-    raw = ctx.session_pool.find_account_dict(account_id)  # raises SessionError if unknown
+    raw = ctx.session_pool.find_account_dict(account_id)
     try:
         model = AccountConfig.model_validate(raw)
     except Exception as e:
@@ -138,7 +129,6 @@ def get_llm(ctx: Ctx) -> LLMService:
 
 def require_llm(ctx: Ctx) -> LLMService:
     service = get_llm(ctx)
-    # Single OpenAI-compatible client: None when no usable key is configured.
     if getattr(service, "client", None) is None:
         raise ToolError(
             "No LLM is configured for server-side generation. Set the 'llm' block "
@@ -148,13 +138,6 @@ def require_llm(ctx: Ctx) -> LLMService:
         )
     return service
 
-
-# ---------------------------------------------------------------------------
-# Pacing (NFR-4): per-account minimum spacing between write actions.
-# No "no delay" fast path is exposed anywhere — and pacing spaces *attempts*,
-# not just successes: a failed write still drove the browser against X, so
-# retries after a failure must wait out the delay too.
-# ---------------------------------------------------------------------------
 
 
 def _pacing_lock(ctx: Ctx, account_id: str) -> asyncio.Lock:
@@ -196,10 +179,6 @@ async def mark_action_now(ctx: Ctx, account_id: str) -> None:
         ctx.last_action_at[account_id] = time.monotonic()
 
 
-# ---------------------------------------------------------------------------
-# Dedup keys + metrics — same mechanisms as batch runs
-# ---------------------------------------------------------------------------
-
 
 def _file_handler(ctx: Ctx) -> FileHandler:
     if ctx.file_handler is None:
@@ -221,8 +200,6 @@ def mark_processed(ctx: Ctx, key: str) -> None:
     saved = _file_handler(ctx).save_processed_action_key(
         key, timestamp=datetime.now(timezone.utc).isoformat())
     if not saved:
-        # Non-fatal for this action, but the key now survives only in memory:
-        # after a restart the same write would pass the dedup check again.
         logger.warning(
             "Failed to persist dedup key '%s' — it is tracked in memory only "
             "until restart; duplicate protection is degraded.", key)
@@ -235,10 +212,6 @@ def metrics_for(ctx: Ctx, account_id: str) -> Any:
     return MetricsRecorder(account_id=account_id, config_loader=ctx.config_loader)
 
 
-# ---------------------------------------------------------------------------
-# Misc helpers
-# ---------------------------------------------------------------------------
-
 _TWEET_ID_RE = re.compile(r"/status(?:es)?/(\d+)")
 
 
@@ -247,13 +220,9 @@ def tweet_id_from_url(url: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
-# X handles: 1-15 characters, letters/digits/underscore. Anything else is not
-# a handle, and the profile tool builds a URL from this value.
 _HANDLE_RE = re.compile(r"[A-Za-z0-9_]{1,15}")
 _PROFILE_HOSTS = frozenset({"x.com", "www.x.com", "mobile.x.com",
                             "twitter.com", "www.twitter.com", "mobile.twitter.com"})
-# First path segments that are app routes rather than profiles. Scraping one
-# would return whatever that route renders and label it as somebody's timeline.
 _RESERVED_HANDLES = frozenset({
     "home", "explore", "notifications", "messages", "search", "hashtag",
     "settings", "compose", "i", "intent", "login", "logout", "signup",
@@ -273,7 +242,6 @@ def profile_handle_from(profile: str) -> str:
     if not raw:
         raise ToolError("profile must not be empty.")
     if "/" in raw:
-        # URL form, with or without a scheme ("x.com/nasa" is common).
         parsed = urlparse(raw if "://" in raw else "https://" + raw)
         if parsed.scheme not in ("http", "https"):
             raise ToolError(f"Unsupported URL scheme in profile: {profile!r}")

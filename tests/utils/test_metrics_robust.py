@@ -36,10 +36,6 @@ def _write_summary(metrics_root, account_id: str, raw: str) -> None:
     (metrics_dir / f"{account_id}.json").write_text(raw, encoding="utf-8")
 
 
-# ---------------------------------------------------------------------------
-# Shape validation on load
-# ---------------------------------------------------------------------------
-
 
 def test_corrupt_but_valid_json_resets_to_defaults_with_warning(
         metrics_root, make_config_loader, caplog):
@@ -51,7 +47,6 @@ def test_corrupt_but_valid_json_resets_to_defaults_with_warning(
     assert recorder.summary["account_id"] == "acc1"
     assert recorder.summary["counters"]["posts"] == 0
     assert any(record.levelno >= logging.WARNING for record in caplog.records)
-    # And the recorder is fully usable afterwards — no KeyError/TypeError.
     recorder.increment("posts")
     assert recorder.summary["counters"]["posts"] == 1
 
@@ -65,7 +60,7 @@ def test_missing_counters_key_resets_to_defaults_with_warning(
 
     assert recorder.summary["counters"]["posts"] == 0
     assert any(record.levelno >= logging.WARNING for record in caplog.records)
-    recorder.increment("errors")  # must not raise KeyError: 'counters'
+    recorder.increment("errors")
     assert recorder.summary["counters"]["errors"] == 1
 
 
@@ -102,10 +97,6 @@ def test_valid_summary_is_preserved(metrics_root, make_config_loader):
     assert reloaded.summary["counters"]["posts"] == 3
     assert reloaded.summary["counters"]["likes"] == 2
 
-
-# ---------------------------------------------------------------------------
-# Atomic flush
-# ---------------------------------------------------------------------------
 
 
 def test_flush_goes_through_temp_file_and_os_replace(metrics_root, make_config_loader, monkeypatch):

@@ -45,7 +45,6 @@ def _verified_context(result: Any, handle: str, post_limit: int) -> dict[str, An
             tweet = post if isinstance(post, ScrapedTweet) else ScrapedTweet.model_validate(post)
             author = normalize_handle(tweet.user_handle)
         except Exception:
-            # Model errors can include source text and extra DOM data.
             raise ToolError("Profile post context did not confirm a valid author.") from None
         if author != handle:
             raise ToolError("Selected posts must be authored by the requested X profile.")
@@ -88,8 +87,6 @@ def register_workflow_tools(server, ctx) -> None:
         ex.require_active(raw, account_id)
         handle = ex.profile_handle_from(profile).lower()
         _recipient_allowed(ctx, account_id, handle)
-        # A single policy reservation avoids a second read hitting cooldown
-        # and ensures failed context retrieval never leaves a partial draft.
         result = await browser_call(ctx, account_id, "get_profile_context", handle, post_limit)
         context = _verified_context(result, handle, post_limit)
         _, current_raw, _ = ex.resolve_account(ctx, account_id)

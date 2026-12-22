@@ -29,7 +29,7 @@ def test_mutate_validates_and_leaves_file_untouched(tmp_path):
     write_accounts(target, original)
     writer = AccountsConfigWriter(target)
     with pytest.raises(ConfigWriteError, match="Validation failed"):
-        writer.mutate(lambda accs: [*accs, {"is_active": True}])  # no account_id
+        writer.mutate(lambda accs: [*accs, {"is_active": True}])
     assert read_accounts(target) == original
 
 
@@ -39,7 +39,6 @@ def test_mutate_normalizes_legacy_override_keys(tmp_path):
     writer = AccountsConfigWriter(target)
     updated = writer.mutate(lambda accs: [{"account_id": "acc1",
                                            "target_keywords_override": ["ai"]}])
-    # stored as written; validation accepted it via the legacy mapping
     assert updated[0]["target_keywords_override"] == ["ai"]
 
 
@@ -48,7 +47,7 @@ def test_backup_created_and_pruned(tmp_path):
     write_accounts(target, [{"account_id": "acc1"}])
     writer = AccountsConfigWriter(target, max_backups=2)
     for _ in range(4):
-        writer.mutate(lambda accs: accs)  # no-op mutation still backs up
+        writer.mutate(lambda accs: accs)
     backups = sorted((tmp_path / "backups").glob("accounts-*.json"))
     assert len(backups) == 2
 

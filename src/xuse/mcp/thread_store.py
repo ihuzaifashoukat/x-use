@@ -65,8 +65,6 @@ class ThreadStore:
             error.reason = "thread_busy"
             raise error from None
         try:
-            # With exclusive ownership, an old in-flight segment is a crash,
-            # never an invitation to submit it again.
             with self._db() as db:
                 changed = db.execute("UPDATE thread_segments SET state='uncertain' WHERE run_id=? AND state='in_flight'", (run_id,)).rowcount
                 if changed:

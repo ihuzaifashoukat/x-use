@@ -71,7 +71,6 @@ async def test_runtime_info_reports_backend_constraints_without_starting_browser
     monkeypatch.setenv('XUSE_DEV_UNLOCK_DAILY_CAP', '20')
     policy = SafetyStore(tmp_path / 'diagnostics.sqlite3')
     mcp_server.xuse_ctx.safety_store = policy
-    # Runtime diagnostics must never inspect an account's ledger or cookies.
     monkeypatch.setattr(policy, 'status', lambda *args: pytest.fail('account state inspected'))
     result = await call_tool(mcp_server, 'get_runtime_info')
     assert result['ok'] is True

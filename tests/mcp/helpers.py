@@ -129,10 +129,6 @@ def assert_error_envelope(result: Dict[str, Any], message_part: Optional[str] = 
     return error
 
 
-# ---------------------------------------------------------------------------
-# Fixtures — import these into test modules that need them (see module docstring).
-# ---------------------------------------------------------------------------
-
 
 @pytest.fixture
 def accounts() -> List[Dict[str, Any]]:

@@ -116,7 +116,7 @@ def article_with_status(href, extra_routes=None):
 async def test_navigation_failure_aborts_like():
     engagement, bm, driver = make_engagement(navigate_result=False)
     spy = MagicMock(side_effect=NoSuchElementException("stale page"))
-    driver.find_element = spy  # any article search on the stale page is a bug
+    driver.find_element = spy
 
     result = await engagement.like_tweet("123", "https://x.com/u/status/123")
 
@@ -131,7 +131,7 @@ async def test_httpurl_is_coerced_to_str_before_navigation():
 
     result = await engagement.like_tweet("123", HttpUrl("https://x.com/u/status/123"))
 
-    assert result is False  # navigation still fails; the point is the str cast
+    assert result is False
     (called_url,), _ = bm.navigate_to.call_args
     assert isinstance(called_url, str)
     assert called_url == "https://x.com/u/status/123"
@@ -207,7 +207,7 @@ async def test_like_click_without_flip_returns_false():
     like_btn = FakeElement()
     article = article_with_status(
         "https://x.com/u/status/123",
-        extra_routes={LIKE_Q: like_btn},  # never gains an 'unlike' button
+        extra_routes={LIKE_Q: like_btn},
     )
     driver._routes[ARTICLES_Q] = [article]
 

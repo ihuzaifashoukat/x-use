@@ -13,9 +13,6 @@ from xuse.mcp import accounts_tools
 
 def _windows_sddl(path):
     environment = dict(os.environ, XUSE_TEST_ACL_PATH=str(path))
-    # Windows PowerShell 5.1 must discover its own built-in modules. An
-    # inherited PowerShell 7 module path can load incompatible Security
-    # type data and prevent Get-Acl from running at all.
     environment = {key: value for key, value in environment.items()
                    if key.casefold() != "psmodulepath"}
     return subprocess.check_output(
@@ -40,7 +37,7 @@ def _windows_dacl_trustee_sids(sddl):
         assert present.value and acl.value
         trustees = set()
         for entry in api.acl_entries(acl):
-            assert entry[0] == 0  # Ordinary ACCESS_ALLOWED_ACE, SID starts at byte 8.
+            assert entry[0] == 0
             buffer = ctypes.create_string_buffer(entry)
             trustees.add(api.sid_string(ctypes.byref(buffer, 8)))
         return trustees
@@ -129,7 +126,6 @@ def test_symlink_leaf_and_parent_refuse_before_creation_or_mode_change(tmp_path)
     parent.symlink_to(outside, target_is_directory=True)
     with pytest.raises(PrivateStateError):
         private_state_file(parent / "new" / "state")
-    # Do not normalize away a linked parent before judging it.
     with pytest.raises(PrivateStateError):
         private_state_file(parent / ".." / "normalized_state")
     assert not (outside / "new").exists()
@@ -148,7 +144,6 @@ def test_private_state_keeps_sqlite_connections_and_journaling_working(tmp_path)
         first.execute("CREATE TABLE records (value TEXT)")
         first.execute("INSERT INTO records VALUES ('synthetic')")
         first.commit()
-        # Repeated hardening with open SQLite handles must remain usable.
         private_state_file(path)
         assert second.execute("SELECT value FROM records").fetchone() == ("synthetic",)
     finally:
@@ -202,7 +197,6 @@ def test_windows_new_and_permissive_existing_file_have_only_expected_acl(tmp_pat
     parent_before = sddl(parent)
     existing = parent / "existing"
     existing.write_text("outside sentinel", encoding="utf-8")
-    # Establish a genuinely permissive baseline before exercising the fix.
     subprocess.run(["icacls.exe", str(existing), "/grant", "*S-1-1-0:(R)"], check=True, capture_output=True)
     assert "WD" in sddl(existing) or "S-1-1-0" in sddl(existing)
     for path in (existing, parent / "new"):
@@ -226,8 +220,6 @@ def test_windows_junction_parent_and_leaf_never_modify_target(tmp_path):
     sddl = _windows_sddl
     before = sddl(victim)
     junction = tmp_path / "junction"
-    # Paths come solely from pytest's synthetic temporary directory; this
-    # creates a junction and never removes or moves its target.
     subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(junction), str(outside)], check=True, capture_output=True)
     for path in (junction, junction / "victim", junction / "new" / "state"):
         with pytest.raises(PrivateStateError):
@@ -279,7 +271,6 @@ def test_windows_sqlite_stores_refuse_broad_parent_before_database_creation(tmp_
         open_store()
     assert not list(parent.iterdir())
     assert _windows_sddl(parent) == before
-    # A private main-file DACL cannot compensate for its broad directory.
     path.write_text("outside sentinel", encoding="utf-8")
     private_state_file(path)
     with pytest.raises(PrivateStateError, match="private directory"):
@@ -354,8 +345,6 @@ def test_windows_plain_state_first_creates_directory_safe_for_sqlite(tmp_path, f
     _grant_windows_users_read(parent)
     before = _windows_sddl(parent)
     directory = parent / "fresh-home" / "data"
-    # Server setup creates drafts before its SQLite stores. Generic state
-    # preparation must create missing directories with private inheritance.
     state_path = directory / (first_store + ".jsonl")
     if first_store == "drafts":
         item = DraftStore(state_path).create("synthetic", "post_tweet", {"text": "exact"}, "preview")

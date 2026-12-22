@@ -56,19 +56,17 @@ def header_only_png(width: int, height: int) -> bytes:
     return sig + ihdr + idat_start
 
 
-# --- fix 7: size cap enforced before/while streaming the body ----------------
-
 
 def test_huge_content_length_rejected_without_reading_body(monkeypatch):
     resp = StreamResponse([b"x" * 20_000_000], headers={"Content-Length": "20000000"})
     monkeypatch.setattr(m.requests, "get", lambda url, timeout, stream, **kwargs: resp)
     assert m.fetch_image("https://pbs.twimg.com/media/huge.jpg") is None
-    assert resp.body_reads == 0  # body never streamed
+    assert resp.body_reads == 0
     assert resp.closed
 
 
 def test_stream_aborts_past_the_cap_without_content_length(monkeypatch):
-    chunks = [b"y" * 1_000_000 for _ in range(20)]  # 20MB undeclared
+    chunks = [b"y" * 1_000_000 for _ in range(20)]
     resp = StreamResponse(chunks)
     consumed = []
 
@@ -82,7 +80,7 @@ def test_stream_aborts_past_the_cap_without_content_length(monkeypatch):
     resp.iter_content = counting_iter
     monkeypatch.setattr(m.requests, "get", lambda url, timeout, stream, **kwargs: resp)
     assert m.fetch_image("https://pbs.twimg.com/media/huge.jpg") is None
-    assert sum(consumed) <= m.MAX_DOWNLOAD_BYTES + 1_000_000  # aborted early
+    assert sum(consumed) <= m.MAX_DOWNLOAD_BYTES + 1_000_000
     assert not getattr(resp, "fully_consumed", False)
     assert resp.closed
 
@@ -114,8 +112,6 @@ def test_unparseable_content_length_falls_through_to_streaming_cap(monkeypatch):
     assert m.fetch_image("https://pbs.twimg.com/media/huge.jpg") is None
 
 
-# --- fix 6: pixel-bomb gate before decode -------------------------------------
-
 
 def test_oversized_dimensions_rejected_from_headers_without_decode(monkeypatch):
     """8000x8000 = 64M pixels: under the 8MB wire cap, over the pixel cap.
@@ -132,7 +128,7 @@ def test_pixel_gate_precedes_decode(monkeypatch):
     class HeaderOnlyImage:
         size = (9000, 9000)
 
-        def convert(self, *args, **kwargs):  # pragma: no cover - must not run
+        def convert(self, *args, **kwargs):  # pragma: no cover
             raise AssertionError("decode must not happen past the pixel gate")
 
     monkeypatch.setattr(Image, "open", lambda *a, **k: HeaderOnlyImage())
@@ -150,6 +146,6 @@ def test_pillow_decompression_bomb_error_is_caught(monkeypatch):
 
 
 def test_normal_dimensions_under_the_cap_pass(monkeypatch):
-    resp = StreamResponse([make_png_bytes(3000, 2000)])  # 6M pixels
+    resp = StreamResponse([make_png_bytes(3000, 2000)])
     monkeypatch.setattr(m.requests, "get", lambda url, timeout, stream, **kwargs: resp)
     assert m.fetch_image("https://pbs.twimg.com/media/a.jpg") is not None

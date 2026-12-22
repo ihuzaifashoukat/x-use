@@ -26,11 +26,9 @@ def test_owned_temp_home_is_canonical_for_state_and_stdio(tmp_path, monkeypatch,
             alias_parent.symlink_to(canonical.parent, target_is_directory=True)
         except OSError:
             pytest.skip('Creating a directory symlink is unavailable on this host')
-        # The launcher correction must not relax production path validation.
         with pytest.raises(PrivateStateError, match='links or reparse points'):
             private_state_file(alias / 'config' / 'rejected.json')
     else:
-        # Deterministic coverage on Windows hosts without symlink privileges.
         resolve = Path.resolve
 
         def resolve_alias(path, *args, **kwargs):
