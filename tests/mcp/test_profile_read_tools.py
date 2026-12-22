@@ -342,10 +342,8 @@ async def test_expired_browser_session_returns_safe_recovery_and_pauses_other_pr
 
 @pytest.mark.asyncio
 async def test_a_browser_that_cannot_start_says_how_to_fix_it(profile_server):
-    async def unavailable(*args):
-        raise SessionError("browser_unavailable")
-
-    profile_server.xuse_ctx.session_pool.browser.get_profile = unavailable
-    error = (await call_tool(profile_server, "get_profile", {"account": "acc1", "profile": "alice"}))["error"]
+    profile_server.pool.browser.failure = SessionError("browser_unavailable")
+    result = await call_tool(profile_server.server, "get_profile_context", {"account": "a", "profile": "ada"})
+    error = assert_error_envelope(result)
     assert error["reason"] == "browser_unavailable"
     assert "patchright install chromium" in error["recovery"] and "browser_channel" in error["recovery"]
