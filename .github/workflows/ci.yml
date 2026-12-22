@@ -280,6 +280,8 @@ jobs:
       # replace the dependencies being audited. Export the complete hashed lock
       # without our local project; runtime, legacy and development packages remain.
       # This checks published advisories, not browser binaries or application code.
+      # CVE-2026-137940 (Pillow ImageMath crash) has no fixed release and x-use
+      # never calls ImageMath. Remove this exception when Pillow ships a fix.
       - name: Audit locked dependencies against the PyPI advisory database
         run: |
           uv export --locked --extra dev --no-dev --no-default-groups \
@@ -288,6 +290,7 @@ jobs:
           uv tool run --python '${{ matrix.python-version }}' --from pip-audit==2.10.1 pip-audit \
             --requirement test-results/audited-requirements.txt \
             --require-hashes --disable-pip --strict \
+            --ignore-vuln CVE-2026-137940 \
             --progress-spinner off --timeout 30 --format json \
             --output test-results/dependency-advisories.json
       - name: Upload advisory diagnostics even when findings fail CI
