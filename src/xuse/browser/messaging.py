@@ -2593,9 +2593,7 @@ class MessagingMixin:
                 if await self._participant_handles(scope, expected_handle) != participants:
                     raise BrowserActionError("recipient_mismatch")
 
-            click_method, trial_diag, trial_exc = await self._prepare_chrome_safe_click(
-                send, timeout_ms=self.messaging_confirmation_timeout_ms,
-            )
+            click_method, trial_diag, trial_exc = await self._prepare_chrome_safe_click(send)
             if click_method is None:
                 raise BrowserActionError(
                     "outcome_unknown",

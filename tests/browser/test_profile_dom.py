@@ -35,6 +35,12 @@ async def test_profile_context_filters_reposts_and_reuses_current_document(app):
     assert [path for _, path, kind in app.requests if kind == "document"] == ["/alice"]
 
 
+async def test_profile_reads_verified_followers_link(app):
+    app.document("/alice", PROFILE.replace('href="/alice/followers"', 'href="/alice/verified_followers"'))
+    profile = await app.adapter.get_profile("alice")
+    assert profile["followers_count"] == 1200
+
+
 @pytest.mark.parametrize("feed,suffix", [("posts", ""), ("replies", "/with_replies"), ("media", "/media")])
 async def test_profile_tabs_keep_only_exact_authored_posts(app, feed, suffix):
     app.document("/alice" + suffix, PROFILE + post("alice2", "123", "Prefix match") + post("alice", "124", "Authored item"))

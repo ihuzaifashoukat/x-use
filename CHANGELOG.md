@@ -12,6 +12,34 @@ project follows [semantic versioning](https://semver.org/). See
 
 ### Fixed
 
+- x-use works on X's new web app, which drops almost all `data-testid` hooks
+  ([#51](https://github.com/ihuzaifashoukat/x-use/issues/51)). Accounts that
+  still get the old layout keep using the old selectors.
+  - The session check accepts the `Account menu` button. The new app's login
+    redirect (`/i/jf/onboarding`) and signed-out landing page report
+    `login_required`.
+  - `get_home_feed`, `search_tweets`, `search_profile`, `get_tweet`,
+    `get_thread` and `get_bookmarks` read the new post cards. A quoted post
+    never supplies the outer post's id, text or media. A post whose permalink,
+    author and buttons do not agree is skipped, and a page where no post can be
+    identified stops with `unsupported_dom` instead of returning an empty list.
+  - `get_profile`, `get_profile_posts` and `get_profile_context` read the new
+    profile header, including `location` and `can_message`.
+  - `like`, `unlike_tweet`, `bookmark_tweet`, `remove_bookmark`, `retweet`
+    and `undo_retweet` use the new toggle buttons and confirm the result from
+    `aria-pressed`. Reposts are confirmed only in the menu that the target
+    post's own button opened.
+  - Still stopping with `unsupported_dom` on the new layout: `post`, `reply`,
+    quote posts, `follow`, `unfollow_profile`, `delete_tweet`, `edit_tweet`,
+    `get_profile_connections`, and the inbox, notification and analytics
+    tools.
+- `like` and `retweet` return `outcome_unknown` when the target post can no
+  longer be identified after the click. They used to report success.
+- Reads no longer stop with `read_failed` after 30 seconds when X removes an
+  off-screen post while the page is being read.
+- `created_at` falls back to the time held in the post ID when X shows none.
+- `get_profile` reads `followers_count` again when X links followers as
+  `/verified_followers`.
 - Opening a conversation by numeric ID on `/i/chat` now searches the native
   Requests and Other request folders when the row is not in the main inbox,
   and searches back into the main inbox from a request folder (for example
