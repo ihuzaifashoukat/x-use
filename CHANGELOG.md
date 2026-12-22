@@ -10,6 +10,11 @@ project follows [semantic versioning](https://semver.org/). See
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-22
+
+Support for X's new web app, much faster repeated reads and stricter checks that
+an action hits the exact post. The 82 tools and their schemas are unchanged.
+
 ### Changed
 
 - An identical public read within 30 seconds is answered from memory. It does
@@ -18,6 +23,11 @@ project follows [semantic versioning](https://semver.org/). See
   clear the account's remembered reads. Set `mcp.read_cache_seconds` to change
   the time, or to `0` to turn this off.
 - Each page safety check asks the browser once instead of up to eight times.
+
+### Security
+
+- The locked `docutils` is 0.23.1, which fixes CVE-2026-144963 and
+  CVE-2026-144966.
 
 ### Fixed
 
@@ -44,8 +54,7 @@ project follows [semantic versioning](https://semver.org/). See
     post's own button opened.
   - Still stopping with `unsupported_dom` on the new layout: `post`, `reply`,
     quote posts, `follow`, `unfollow_profile`, `delete_tweet`, `edit_tweet`,
-    `get_profile_connections`, and the inbox, notification and analytics
-    tools.
+    `get_profile_connections`, and the notification and analytics tools.
 - `like` and `retweet` return `outcome_unknown` when the target post can no
   longer be identified after the click. They used to report success.
 - Reads no longer stop with `read_failed` after 30 seconds when X removes an
@@ -665,7 +674,8 @@ CLI.
 
 - `python src/main.py` still works, with a warning pointing to `x-use run`.
 
-[Unreleased]: https://github.com/ihuzaifashoukat/x-use/compare/v3.3.0...HEAD
+[Unreleased]: https://github.com/ihuzaifashoukat/x-use/compare/v3.4.0...HEAD
+[3.4.0]: https://github.com/ihuzaifashoukat/x-use/compare/v3.3.0...v3.4.0
 [3.3.0]: https://github.com/ihuzaifashoukat/x-use/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/ihuzaifashoukat/x-use/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/ihuzaifashoukat/x-use/compare/v3.0.0...v3.1.0
