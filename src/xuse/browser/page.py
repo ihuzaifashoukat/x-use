@@ -22,11 +22,15 @@ from .controls import ControlsMixin
 
 _HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 _STATUS = re.compile(r"^/(?:[A-Za-z0-9_]{1,15}|i/web)/status/([0-9]+)(?:/(?:photo|video)/[0-9]+)?/?$")
+_POST_LINK = re.compile(r"/status/[0-9]")
 _COUNT = re.compile(r"(?<![0-9.,])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+(?:\.[0-9]+)?)\s*([KMB])?(?![0-9.,])", re.I)
 _LEGACY_CARD = 'article[data-testid="tweet"]'
 _MODERN_CARD = 'article:not([data-testid="tweet"]):has([data-post-avatar])'
 _CARD = _LEGACY_CARD + ', ' + _MODERN_CARD
 _EMBEDDED = '[data-slot="embedded-tweet-frame"], [data-testid="quoteTweet"], div[role="link"]'
+_UNFRAMED_CARD = ':is(' + _CARD + '):not(:is(' + _EMBEDDED + ') *)'
+_QUOTED_POST = ('[data-slot="embedded-tweet-frame"], [data-testid="quoteTweet"], '
+                'div[role="link"]:has(time:visible, [data-testid="tweetText"]:visible)')
 _MODERN_OWN = ':not(article article *):not(:is(' + _EMBEDDED + ') *)'
 _WRITTEN = 'div[dir="auto"][lang], [id$="-text"], [id$="-attachments"], [id$="-social"], [id$="-reply"]'
 _QUOTED_DESCENDANTS = '[data-testid="quoteTweet"] *, div[role="link"] *, article[data-testid="tweet"] article[data-testid="tweet"] *'
@@ -973,6 +977,17 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             return
         raise BrowserActionError("tweet_not_found")
 
+    async def _verify_standalone(self, composer, text=None):
+        """Refuse a composer that shows another post, unless X previews a post link in ``text``."""
+        if text is None:
+            other_post = _CARD + ', ' + _EMBEDDED
+        elif _POST_LINK.search(text):
+            other_post = _UNFRAMED_CARD
+        else:
+            other_post = _CARD + ', ' + _QUOTED_POST
+        if await self._any_visible(composer.locator(other_post)):
+            raise BrowserActionError("unsupported_dom")
+
     async def _verify_quote_target(self, composer, author):
         handles = composer.get_by_text(re.compile("^@" + re.escape(author) + "$", re.I), exact=True)
         if await handles.count() < 1 or not await handles.first.is_visible():
@@ -992,6 +1007,8 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             await self._verify_reply_target(composer, target, reply_snapshot, reply_route)
         if quote_author is not None:
             await self._verify_quote_target(composer, quote_author)
+        if target is None and quote_author is None:
+            await self._verify_standalone(composer)
         textbox = await self._wait_visible(composer.get_by_test_id("tweetTextarea_0"))
         if (await textbox.inner_text()).strip():
             raise BrowserActionError("composer_not_empty")
@@ -1017,6 +1034,8 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             await self._verify_reply_target(composer, target, reply_snapshot, reply_route)
         if quote_author is not None:
             await self._verify_quote_target(composer, quote_author)
+        if target is None and quote_author is None:
+            await self._verify_standalone(composer, text)
         if reply_route is not None and self.page.url != reply_route:
             raise BrowserActionError("tweet_not_found")
         if submission_route is not None:
@@ -1084,11 +1103,9 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             result["evidence"]["quote_of"] = target
             return result
         await self.navigate("https://x.com/compose/tweet")
-        submission_route = self.page.url
-        if urlsplit(submission_route).path not in {"/compose/tweet", "/compose/post"}:
-            raise BrowserActionError("unsupported_dom")
         composer = await self._visible_composer()
-        if self.page.url != submission_route:
+        submission_route = self.page.url
+        if submission_route not in ("https://x.com/compose/tweet", "https://x.com/compose/post"):
             raise BrowserActionError("unsupported_dom")
         return await self._submit(text, composer, "post", media=media, media_manifest=media_manifest,
                                   submission_route=submission_route)
