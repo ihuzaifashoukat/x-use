@@ -39,7 +39,7 @@ class ControlsMixin:
         confirm = self.page.locator('[data-testid="confirmationSheetConfirm"]:visible')
         await self._wait_visible(confirm)
         await self._control_one(confirm, check=action + '_confirm_button', **detail)
-        sheet = self._dialogs().filter(has=confirm)
+        sheet = confirm.locator('xpath=ancestor::*[@role="dialog" or @role="alertdialog"][1]')
         count = await sheet.count()
         if count != 1:
             raise await self._dom_error('unsupported_dom', action + '_confirm_dialog', count=count, **detail)

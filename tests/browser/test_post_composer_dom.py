@@ -113,7 +113,10 @@ async def test_post_never_types_in_a_composer_outside_the_compose_routes(app, ro
 
 OTHER_POST = {
     "reply": '<article data-testid="tweet"><a href="/person/status/123"><time>Earlier</time></a></article>',
-    "quote": '<div role="link"><span>@person</span>The exact original post</div>',
+    "quote": '<div role="link"><span>@person</span><time>Earlier</time><div data-testid="tweetText">The exact original post</div></div>',
+    "framed_quote": '<div data-slot="embedded-tweet-frame"><article><div data-post-avatar></div>The exact original post</article></div>',
+    "mention": '<div role="link">@person</div>',
+    "link_card": '<div role="link">example.com<span>A page title</span></div>',
 }
 
 
@@ -125,17 +128,24 @@ def composer_with_late_post(kind):
       });</script>"""
 
 
-@pytest.mark.parametrize("kind", ["reply", "quote"])
-async def test_post_is_not_sent_when_another_post_appears_while_typing(app, kind):
+@pytest.mark.parametrize("kind,text", [
+    ("reply", "Version 3.4 released"), ("quote", "Version 3.4 released"), ("framed_quote", "Version 3.4 released"),
+    ("reply", "Worth reading x.com/person/status/123"),
+])
+async def test_post_is_not_sent_when_another_post_appears_while_typing(app, kind, text):
     app.document("/compose/tweet", composer_with_late_post(kind))
     with pytest.raises(BrowserActionError, match="unsupported_dom"):
-        await app.adapter.post("Reviewed standalone post")
+        await app.adapter.post(text)
     assert await app.clicks() == 0
 
 
-async def test_post_with_a_link_keeps_the_preview_that_x_draws_for_it(app):
-    app.document("/compose/tweet", composer_with_late_post("quote"))
-    result = await app.adapter.post("Worth reading x.com/person/status/123")
+@pytest.mark.parametrize("kind,text", [
+    ("quote", "Worth reading x.com/person/status/123"), ("framed_quote", "Worth reading x.com/person/status/123"),
+    ("mention", "Thanks @person"), ("link_card", "Docs at example.com"),
+])
+async def test_post_keeps_what_x_draws_for_its_own_text(app, kind, text):
+    app.document("/compose/tweet", composer_with_late_post(kind))
+    result = await app.adapter.post(text)
     assert result["success"] and await app.clicks() == 1
 
 

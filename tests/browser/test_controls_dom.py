@@ -207,19 +207,26 @@ def as_alertdialog(body, wrapper):
     return style + body.replace('role="dialog"', 'role="alertdialog"').replace('[role=dialog]', '[role=alertdialog]')
 
 
-@pytest.mark.parametrize('wrapper', ['sized', 'zero_size'])
+def nested_sheets(body):
+    """The confirmation is an alertdialog inside a dialog."""
+    return body + '''<script>const outer=document.querySelector('[role=dialog]'),inner=document.createElement('div');
+      inner.setAttribute('role','alertdialog');inner.append(...outer.childNodes);outer.append(inner);</script>'''
+
+
+@pytest.mark.parametrize('wrapper', ['sized', 'zero_size', 'nested'])
 @pytest.mark.parametrize('action', ['unfollow_profile', 'delete_tweet', 'delete_conversation'])
 async def test_alertdialog_confirm_sheets(app, action, wrapper):
     app.adapter.account = {'self_handles': ['alice']}
     app.adapter.action_confirmation_timeout_ms = 200
+    layout = nested_sheets if wrapper == 'nested' else lambda body: as_alertdialog(body, wrapper)
     if action == 'unfollow_profile':
-        app.document('/alice', as_alertdialog(unfollow_page(), wrapper))
+        app.document('/alice', layout(unfollow_page()))
         result = await app.adapter.unfollow_profile('alice')
     elif action == 'delete_tweet':
-        app.document('/alice/status/123', as_alertdialog(owned_post('delete'), wrapper))
+        app.document('/alice/status/123', layout(owned_post('delete')))
         result = await app.adapter.delete_tweet(URL, 'before')
     else:
-        app.document('/messages/10-20', as_alertdialog(chat_controls('delete'), wrapper))
+        app.document('/messages/10-20', layout(chat_controls('delete')))
         result = await app.adapter.manage_conversation('https://x.com/messages/10-20', 'delete')
     assert result['success'] and result['status'] == 'confirmed'
 

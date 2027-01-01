@@ -22,12 +22,15 @@ from .controls import ControlsMixin
 
 _HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 _STATUS = re.compile(r"^/(?:[A-Za-z0-9_]{1,15}|i/web)/status/([0-9]+)(?:/(?:photo|video)/[0-9]+)?/?$")
-_LINK = re.compile(r"\w\.\w")
+_POST_LINK = re.compile(r"/status/[0-9]")
 _COUNT = re.compile(r"(?<![0-9.,])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+(?:\.[0-9]+)?)\s*([KMB])?(?![0-9.,])", re.I)
 _LEGACY_CARD = 'article[data-testid="tweet"]'
 _MODERN_CARD = 'article:not([data-testid="tweet"]):has([data-post-avatar])'
 _CARD = _LEGACY_CARD + ', ' + _MODERN_CARD
 _EMBEDDED = '[data-slot="embedded-tweet-frame"], [data-testid="quoteTweet"], div[role="link"]'
+_UNFRAMED_CARD = ':is(' + _CARD + '):not(:is(' + _EMBEDDED + ') *)'
+_QUOTED_POST = ('[data-slot="embedded-tweet-frame"], [data-testid="quoteTweet"], '
+                'div[role="link"]:has(time, [data-testid="tweetText"])')
 _MODERN_OWN = ':not(article article *):not(:is(' + _EMBEDDED + ') *)'
 _WRITTEN = 'div[dir="auto"][lang], [id$="-text"], [id$="-attachments"], [id$="-social"], [id$="-reply"]'
 _QUOTED_DESCENDANTS = '[data-testid="quoteTweet"] *, div[role="link"] *, article[data-testid="tweet"] article[data-testid="tweet"] *'
@@ -974,9 +977,15 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             return
         raise BrowserActionError("tweet_not_found")
 
-    async def _verify_standalone(self, composer, *, previews=False):
-        """A reply or quote composer shows the other post; X also previews links and media."""
-        if await composer.locator(_CARD if previews else _CARD + ', ' + _EMBEDDED).count():
+    async def _verify_standalone(self, composer, text=None):
+        """Refuse a composer that shows another post, unless X previews a post link in ``text``."""
+        if text is None:
+            other_post = _CARD + ', ' + _EMBEDDED
+        elif _POST_LINK.search(text):
+            other_post = _UNFRAMED_CARD
+        else:
+            other_post = _CARD + ', ' + _QUOTED_POST
+        if await self._any_visible(composer.locator(other_post)):
             raise BrowserActionError("unsupported_dom")
 
     async def _verify_quote_target(self, composer, author):
@@ -1026,7 +1035,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         if quote_author is not None:
             await self._verify_quote_target(composer, quote_author)
         if target is None and quote_author is None:
-            await self._verify_standalone(composer, previews=bool(media or _LINK.search(text)))
+            await self._verify_standalone(composer, text)
         if reply_route is not None and self.page.url != reply_route:
             raise BrowserActionError("tweet_not_found")
         if submission_route is not None:
