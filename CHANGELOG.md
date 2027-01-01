@@ -10,6 +10,39 @@ project follows [semantic versioning](https://semver.org/). See
 
 ## [Unreleased]
 
+### Fixed
+
+- Posts, replies and follows work again on the current X web app (issue #51).
+  A text post or reply uses the new composer dialog. A reply needs the exact
+  route `/compose/post?in_reply_to=<id>` of the reviewed post before it types.
+  Each write clicks once. When X shows no confirmation, the account's own
+  profile is read once for a post with the same text and a later post ID;
+  without a match the result stays `outcome_unknown`. Posts with media, quote
+  posts, `unfollow_profile`, `delete_tweet`, `edit_tweet` and analytics still
+  stop with `unsupported_dom` on the new app.
+- A write waits until the current X web app handles events on its control. The
+  page can show finished buttons about three seconds before that, and a click in
+  that gap has no handler. A control that never becomes live is not clicked.
+- `get_profile` and `follow_profile` work on profiles where X shows the join date
+  as plain text followed by an arrow icon. Before, the profile reader stopped with
+  an error there, and a follow ended as `outcome_unknown` without a click.
+- `get_profile_connections` reads followers and following on the current X web
+  app.
+- `unlock_inbox` works again on the current chat passcode gate (issue #51). The gate
+  now has one numeric input in a group named `Passcode`, with no `maxlength`.
+  Before, the unlock looked for four inputs, waited 60 seconds and reported
+  `unsupported_dom`. The new path types one digit at a time and lets the gate
+  submit itself. It never presses Enter, never clicks `Forgot passcode` and never
+  retries a PIN. It needs a four digit PIN, the recovery route and exactly one
+  matching input.
+- Notification reads work again on the current X web app (issue #51).
+  The reader takes `main` as the column when `primaryColumn` is absent. An
+  event row is an `article` with a type icon. It reads the action copy
+  (`followed you`, `liked your post`, `liked your reply`), the avatar
+  alt text for the actor, and the liked post preview. A reply or mention
+  is a feed card. Its creation time comes from the post ID. An event row
+  has only a date such as `Dec 5`, so its `created_at` stays `null`.
+
 ## [3.4.0] - 2026-12-22
 
 Support for X's new web app, much faster repeated reads and stricter checks that
