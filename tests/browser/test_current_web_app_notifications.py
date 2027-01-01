@@ -6,15 +6,58 @@ list of article rows in main, a type icon on each event row, copy such as
 time element. Post rows use the feed card markup. All identities are fictional.
 """
 import html
+from datetime import datetime, timezone
 
 import pytest
 
 from xuse.browser.errors import BrowserActionError
 from xuse.browser.page import XBrowser
-from test_current_web_app_dom import SOON, card, embedded, page, snowflake
 from test_messaging_dom import app, native_browser  # noqa: F401
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
+
+HEAD = ('<!doctype html><meta charset="utf-8"><title>Offline current app fixture</title>'
+        '<style>[hidden]{display:none!important}</style>')
+# A second copy of the account button sits hidden in the page header.
+SIDEBAR = ('<header><button aria-label="Account menu" hidden>Hidden copy</button></header>'
+           '<nav aria-label="Primary"><a aria-label="Home" href="/home">Home</a>'
+           '<button aria-label="Account menu">Account</button></nav>')
+SOON = datetime(2026, 10, 9, tzinfo=timezone.utc)
+
+
+def snowflake(moment):
+    return str((int(moment.timestamp() * 1000) - 1288834974657) << 22)
+
+
+def page(app, path, body, *, shell=SIDEBAR):
+    app.documents[path] = HEAD + shell + body
+
+
+def actions(counts):
+    return (f'<div role="group" aria-label="{counts}"><button aria-label="Reply">r</button>'
+            '<button aria-label="Repost">t</button><button aria-label="Like">l</button>'
+            '<button aria-label="Bookmark">b</button><button aria-label="Share">s</button></div>')
+
+
+def author(handle, name=None, *, verified=False):
+    badge = '<span role="button" aria-label="Verified account" tabindex="0"><svg></svg></span>' if verified else ""
+    return (f'<a href="/{handle}" tabindex="-1"><div><img alt="@{handle}" src="https://x.com/{handle}.jpg"></div></a>'
+            f'<div><span><a href="/{handle}"><div dir="auto">{name or handle.title()}</div></a>{badge}'
+            f'<a href="/{handle}" tabindex="-1"><span dir="ltr">@{handle}</span></a></span></div>')
+
+
+def embedded(handle, identifier, text):
+    return (f'<div role="link" data-slot="embedded-tweet-frame" tabindex="0"><a href="/{handle}/status/{identifier}" tabindex="-1">'
+            f'<article>{author(handle)}<span>Dec 19</span><div dir="auto" lang="en">{html.escape(text)}</div>'
+            '<img alt="Image" src="https://x.com/quoted.jpg"></article></a></div>')
+
+
+def card(handle, identifier, text, *, ago="2h", counts="12 replies, 5 reposts, 107 likes, 24 bookmarks",
+         before="", after="", verified=False, name=None):
+    return (f'<div role="article" tabindex="0"><article role="none">{before}{author(handle, name, verified=verified)}'
+            f'<a href="/{handle}/status/{identifier}" id="c{identifier}-time">{ago}</a>'
+            f'<div dir="auto" lang="en"><span id="c{identifier}-text"><span>{html.escape(text)}</span></span></div>'
+            f'{after}{actions(counts)}</article></div>')
 
 
 def tabs(view="all", *, selected=True):

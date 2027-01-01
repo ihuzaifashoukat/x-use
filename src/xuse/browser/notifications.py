@@ -138,7 +138,7 @@ def _media(items):
 
 def parse_notification_snapshot(snapshot):
     """Normalize only observed row facts; notification semantics stay unknown."""
-    from .page import _snowflake_time, status_id
+    from .page import _posted_at, status_id
     actors, seen = [], set()
     for actor in snapshot.get("actors", [])[:20]:
         if not isinstance(actor, dict):
@@ -177,7 +177,7 @@ def parse_notification_snapshot(snapshot):
     created_source = "time_datetime" if created else "not_exposed"
     if created is None and snapshot.get("row_kind") == "post" and len(posts) == 1 and posts[0]["post_id"]:
         # The current web app has no time element. The post ID holds its creation time.
-        moment = _snowflake_time(posts[0]["post_id"])
+        moment = _posted_at(posts[0]["post_id"])
         if moment is not None:
             created = moment.isoformat().replace("+00:00", "Z")
             created_source = "post_id_snowflake"
