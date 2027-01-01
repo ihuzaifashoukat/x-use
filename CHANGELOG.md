@@ -10,6 +10,20 @@ project follows [semantic versioning](https://semver.org/). See
 
 ## [Unreleased]
 
+### Fixed
+
+- `post_tweet` and the first post of a thread no longer stop with
+  `unsupported_dom` when X moves the page from `/compose/tweet` to
+  `/compose/post` while it loads. x-use now checks the address after the
+  composer opens, and still refuses to post from any other page.
+- `unfollow_profile`, `delete_tweet` and deleting a conversation recognise X's
+  confirmation box when X marks it as an `alertdialog`.
+- `delete_tweet` and `edit_tweet` wait for a post's "…" button. They used to
+  check once and stop if X had not drawn it yet.
+- Inbox tools keep working after you open Requests or Other. x-use looked for
+  X's Back button in the wrong part of the page and could not leave those
+  folders until the session closed.
+
 ## [3.4.0] - 2026-12-22
 
 Support for X's new web app, much faster repeated reads and stricter checks that
