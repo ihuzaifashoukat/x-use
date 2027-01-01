@@ -14,18 +14,17 @@ project follows [semantic versioning](https://semver.org/). See
 
 - `post_tweet` no longer stops with `unsupported_dom` when X moves the page from
   `/compose/tweet` to `/compose/post` while it loads. This also affected threads
-  that start with a new post. x-use checks the address after the composer opens.
-  It refuses any other address, and any composer that shows another post.
+  that start with a new post. x-use checks the address after the composer opens,
+  and checks for a reply or quote preview before it types and before it sends.
+  The last check allows previews when the post has a link or media.
 - `unfollow_profile`, `delete_tweet` and deleting a conversation recognise X's
-  confirmation box when X marks it as an `alertdialog`. The confirm button stays
-  tied to the prompt that x-use checked.
+  confirmation box when X marks it as an `alertdialog`.
 - `delete_tweet` and `edit_tweet` wait up to 10 seconds for a post's "…" button.
   They used to check once.
-- Inbox tools can leave the Requests and Other folders when X draws the Back
-  button outside the requests list. They used to fail until the page was opened
-  again. If a request is open, x-use loads the inbox again instead of pressing
-  Back, so a message cannot go to that request by mistake. X may then ask for the
-  PIN again.
+- Inbox tools can leave the Requests and Other folders. They used to look for
+  X's Back button in the wrong part of the page and fail until the page was
+  opened again. They now load the inbox again instead of pressing Back. X may
+  then ask for the PIN.
 - The browser Docker image builds with Patchright 1.66, whose Node needs
   `libatomic1`.
 
