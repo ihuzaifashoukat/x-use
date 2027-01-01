@@ -1084,11 +1084,10 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             result["evidence"]["quote_of"] = target
             return result
         await self.navigate("https://x.com/compose/tweet")
-        submission_route = self.page.url
-        if urlsplit(submission_route).path not in {"/compose/tweet", "/compose/post"}:
-            raise BrowserActionError("unsupported_dom")
         composer = await self._visible_composer()
-        if self.page.url != submission_route:
+        submission_route = self.page.url
+        validate_x_url(submission_route)
+        if urlsplit(submission_route).path not in {"/compose/tweet", "/compose/post"}:
             raise BrowserActionError("unsupported_dom")
         return await self._submit(text, composer, "post", media=media, media_manifest=media_manifest,
                                   submission_route=submission_route)

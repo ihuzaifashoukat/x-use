@@ -74,3 +74,26 @@ async def test_standalone_post_route_change_after_typing_stops_before_policy_and
     with pytest.raises(BrowserActionError, match="unsupported_dom"):
         await app.adapter.post("Reviewed standalone post")
     assert policy_checks == [] and await app.clicks() == 0
+
+
+def late_redirect(route):
+    """X replaces /compose/tweet after the page loads, then mounts the composer."""
+    return nested_post(hidden_outer=False) + f'''<style id="pending">#outer{{display:none}}</style><script>
+      setTimeout(()=>{{history.replaceState({{}}, '', '{route}');
+        setTimeout(()=>document.querySelector('#pending').remove(),300);}},300);</script>'''
+
+
+async def test_post_submits_once_when_the_composer_mounts_after_a_late_redirect(app):
+    app.document("/compose/tweet", late_redirect("/compose/post"))
+    result = await app.adapter.post("Reviewed standalone post")
+    assert result["success"] and result["evidence"]["tweet_id"] == "124"
+    assert await app.clicks() == 1
+    assert await app.page.locator("html").get_attribute("data-submitted-text") == "Reviewed standalone post"
+
+
+async def test_post_never_types_in_a_composer_outside_the_compose_routes(app):
+    app.document("/compose/tweet", late_redirect("/home"))
+    with pytest.raises(BrowserActionError, match="unsupported_dom"):
+        await app.adapter.post("Reviewed standalone post")
+    assert await app.clicks() == 0
+    assert await app.page.locator("#text").inner_text() == ""
