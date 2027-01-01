@@ -41,6 +41,7 @@ _CONVERSATION_ROWS = (
 _REQUEST_ROWS = '[data-testid^="dm-message-request-item-"]'
 _REQUEST_ROOT = '[data-testid="dm-message-requests"]'
 _REQUEST_SCROLLER = '[data-testid="dm-message-requests-scroller"]'
+_REQUEST_BACK = '[data-testid="dm-message-requests-back"]'
 _REQUEST_PROMPT = '[data-testid="dm-message-request-prompt"]'
 _CHAT_EMBED_LOAD_ERROR = '[data-testid="xchatEmbedLoadError"]'
 _CHAT_EMBED_TESTIDS = (
@@ -1373,15 +1374,13 @@ class MessagingMixin:
                 break
             previous = self._request_folder()
             await self._dismiss_request_info()
-            root = await self._one(self.page.locator(_REQUEST_ROOT), check="prepare_inbox_request_root", expected=desired_path)
-            await (await self._one(
-                root.locator('[data-testid="dm-message-requests-back"]'),
-                check="prepare_inbox_request_back", root=root, expected=desired_path,
+            await (await self._wait_one(
+                self.page.locator(_REQUEST_BACK), check="prepare_inbox_request_back", expected=desired_path,
             )).click()
-            expected_back = _FOLDER_PATHS["requests"] if previous == "other" else _FOLDER_PATHS["inbox"]
             async def moved():
-                return self._inbox_path() == expected_back
-            await self._wait_inbox_condition(moved, check="request_folder_back_timeout", expected=expected_back)
+                current = self._request_folder()
+                return current != previous and (current is not None or self._native_main_inbox_route())
+            await self._wait_inbox_condition(moved, check="request_folder_back_timeout", expected=desired_path)
         if folder != "inbox":
             if self._request_folder() is None:
                 if not await self._native_inbox_menu("requests"):
@@ -1730,12 +1729,10 @@ class MessagingMixin:
             if current_folder == "inbox":
                 return bool(await self._visible(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]')))
             if current_folder == "other":
-                roots = await self._visible(self.page.locator(_REQUEST_ROOT))
-                return len(roots) == 1 and bool(await self._visible(roots[0].locator('[data-testid="dm-message-requests-back"]')))
+                return bool(await self._visible(self.page.locator(_REQUEST_BACK)))
             return True
         if current_folder != "inbox":
-            roots = await self._visible(self.page.locator(_REQUEST_ROOT))
-            return len(roots) == 1 and bool(await self._visible(roots[0].locator('[data-testid="dm-message-requests-back"]')))
+            return bool(await self._visible(self.page.locator(_REQUEST_BACK)))
         return bool(await self._visible(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]')))
 
     async def _find_numeric_conversation_in_other_folders(

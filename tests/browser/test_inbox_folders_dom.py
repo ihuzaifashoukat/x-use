@@ -57,9 +57,9 @@ def inbox_document(*, folder="inbox", info=False, selection="all", hidden_icon=F
           scroller.append(row('10:30','Unread preview',true));
           if(selection==='all')scroller.append(row('10:40','Unknown preview',false));
         }else{
-          const root=document.createElement('section');root.dataset.testid='dm-message-requests';panel.append(root);
+          const root=document.createElement('section');root.dataset.testid='dm-message-requests';
           const back=document.createElement('button');back.dataset.testid='dm-message-requests-back';back.setAttribute('aria-label','Back');back.textContent='Back';
-          back.onclick=()=>{folder=folder==='other'?'requests':'inbox';selection='all';history.pushState(null,'',paths[folder]);render();};root.append(back);
+          back.onclick=()=>{folder=folder==='other'?'requests':'inbox';selection='all';history.pushState(null,'',paths[folder]);render();};panel.append(back,root);
           if(folder==='requests'){
             const other=document.createElement('button');other.dataset.testid='dm-message-requests-other-button';other.textContent='Other';
             other.onclick=()=>{folder='other';history.pushState(null,'',paths.other);render();};root.append(other);
@@ -133,3 +133,15 @@ async def test_other_filter_returns_partial_unknown_instead_of_fabricating_read_
     requests = await app.adapter.get_inbox(folder="requests")
     assert requests["count"] == 1
     assert len([r for r in app.requests if r[2] == "document"]) == 1
+
+
+@pytest.mark.parametrize("folder", ["requests", "other"])
+async def test_back_from_requests_may_land_on_the_chat_that_was_open(app, folder):
+    document = inbox_document()
+    assert document.count("inbox:'/i/chat/'") == 1
+    app.document("/i/chat/10-20", document.replace("inbox:'/i/chat/'", "inbox:'/i/chat/10-20'"))
+    await app.page.goto("https://x.com/i/chat/10-20")
+    assert (await app.adapter.get_inbox(folder=folder))["count"] == 1
+    main = await app.adapter.get_inbox()
+    assert main["count"] == 3 and main["folder"] == "inbox"
+    assert app.page.url == "https://x.com/i/chat/10-20"

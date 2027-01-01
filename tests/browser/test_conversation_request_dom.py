@@ -27,7 +27,7 @@ _MSG_SENT = "55555555-5555-4555-8555-555555555555"
 
 def request_spa_document(*, has_other=True, duplicate_request=False, selection="all",
                          accept_mode="promote", overlay=None, accept_disabled=False,
-                         bottom_bar=False, extra_dialog=False, draft=""):
+                         bottom_bar=False, extra_dialog=False, draft="", back_outside=False):
     """Contract fixture for shadow-DOM /i/chat with inbox, requests, optional other, and conversation panel."""
     config = json.dumps({
         "hasOther": has_other,
@@ -38,6 +38,7 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
         "acceptDisabled": accept_disabled,
         "bottomBar": bottom_bar,
         "extraDialog": extra_dialog,
+        "backOutside": back_outside,
         "sentUuid": _MSG_SENT,
         "threads": {
             "10-20": {
@@ -124,7 +125,7 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
           const root=document.createElement('section');root.dataset.testid='dm-message-requests';
           const back=document.createElement('button');back.dataset.testid='dm-message-requests-back';back.textContent='Back';
           back.onclick=()=>{folder=folder==='other'?'requests':'inbox';selection='all';selectedId=null;history.pushState(null,'',paths[folder]);render();};
-          root.append(back);
+          (cfg.backOutside?panel:root).append(back);
           if(folder==='requests'&&cfg.hasOther){
             const other=document.createElement('button');other.dataset.testid='dm-message-requests-other-button';other.textContent='Other';
             other.onclick=()=>{folder='other';selectedId=null;history.pushState(null,'',paths.other);render();};
@@ -307,6 +308,18 @@ async def test_read_request_by_numeric_id_searches_requests_and_other_folders(ap
     assert result["messages"][0]["text"] == expected_text
     assert result["acceptance_required"] is True and result["can_reply"] is False
     assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
+
+
+@pytest.mark.parametrize("back_outside", [True, False])
+@pytest.mark.parametrize("folder", ["requests", "other"])
+async def test_main_chat_opens_by_id_after_reading_a_request_folder(app, folder, back_outside):
+    app.document("/i/chat", request_spa_document(back_outside=back_outside))
+    await app.page.goto("https://x.com/i/chat")
+    assert (await app.adapter.get_inbox(folder=folder))["count"] >= 1
+    result = await app.adapter.get_conversation("10-20")
+    assert result["messages"][0]["text"] == "Main inbox note"
+    assert app.page.url == "https://x.com/i/chat/10-20"
+    assert len([r for r in app.requests if r[2] == "document"]) == 1
 
 
 async def test_send_to_unaccepted_request_raises_acceptance_required_without_typing(app):
