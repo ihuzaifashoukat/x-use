@@ -78,11 +78,11 @@ async def test_post_without_a_toast_is_confirmed_once_on_the_own_profile(app):
     assert result["evidence"]["observed"] == "own_profile_new_post_and_text"
 
 
-@pytest.mark.parametrize("identifier,handle,text", [
-    (new_id(-3600), "fixture", "Reviewed post"), (new_id(), "someone", "Reviewed post"), (new_id(), "fixture", "Different")])
-async def test_an_old_foreign_or_different_post_never_confirms_a_submission(app, identifier, handle, text):
+@pytest.mark.parametrize("offset,handle,text", [
+    (-3600, "fixture", "Reviewed post"), (30, "someone", "Reviewed post"), (30, "fixture", "Different")])
+async def test_an_old_foreign_or_different_post_never_confirms_a_submission(app, offset, handle, text):
     modern(app, "/compose/tweet", composer())
-    modern(app, "/fixture", focal(identifier, handle, text))
+    modern(app, "/fixture", focal(new_id(offset), handle, text))
     with pytest.raises(BrowserActionError, match="outcome_unknown"):
         await app.adapter.post("Reviewed post")
 
