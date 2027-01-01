@@ -1374,13 +1374,15 @@ class MessagingMixin:
                 break
             previous = self._request_folder()
             await self._dismiss_request_info()
-            await (await self._wait_one(
-                self.page.locator(_REQUEST_BACK), check="prepare_inbox_request_back", expected=desired_path,
-            )).click()
+            back = await self._wait_one(self.page.locator(_REQUEST_BACK), check="prepare_inbox_request_back", expected=desired_path)
+            panel = await self._conversation_transition_snapshot()
+            await back.click()
             async def moved():
                 current = self._request_folder()
-                return current != previous and (current is not None or self._native_main_inbox_route())
+                return (previous == "other" and current == "requests") or (current is None and self._native_main_inbox_route())
             await self._wait_inbox_condition(moved, check="request_folder_back_timeout", expected=desired_path)
+            if self._inbox_path() not in _FOLDER_PATHS.values():
+                self._pending_conversation_transition = (self.page.url.rstrip("/"), panel)
         if folder != "inbox":
             if self._request_folder() is None:
                 if not await self._native_inbox_menu("requests"):

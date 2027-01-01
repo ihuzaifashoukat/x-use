@@ -973,6 +973,11 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             return
         raise BrowserActionError("tweet_not_found")
 
+    async def _verify_standalone(self, composer):
+        """A reply or quote composer shows the other post, so its text is not a standalone post."""
+        if await composer.locator(_CARD + ', [data-testid="quoteTweet"]').count():
+            raise BrowserActionError("unsupported_dom")
+
     async def _verify_quote_target(self, composer, author):
         handles = composer.get_by_text(re.compile("^@" + re.escape(author) + "$", re.I), exact=True)
         if await handles.count() < 1 or not await handles.first.is_visible():
@@ -992,6 +997,8 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             await self._verify_reply_target(composer, target, reply_snapshot, reply_route)
         if quote_author is not None:
             await self._verify_quote_target(composer, quote_author)
+        if target is None and quote_author is None:
+            await self._verify_standalone(composer)
         textbox = await self._wait_visible(composer.get_by_test_id("tweetTextarea_0"))
         if (await textbox.inner_text()).strip():
             raise BrowserActionError("composer_not_empty")
@@ -1017,6 +1024,8 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             await self._verify_reply_target(composer, target, reply_snapshot, reply_route)
         if quote_author is not None:
             await self._verify_quote_target(composer, quote_author)
+        if target is None and quote_author is None:
+            await self._verify_standalone(composer)
         if reply_route is not None and self.page.url != reply_route:
             raise BrowserActionError("tweet_not_found")
         if submission_route is not None:
@@ -1086,8 +1095,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         await self.navigate("https://x.com/compose/tweet")
         composer = await self._visible_composer()
         submission_route = self.page.url
-        validate_x_url(submission_route)
-        if urlsplit(submission_route).path not in {"/compose/tweet", "/compose/post"}:
+        if submission_route not in ("https://x.com/compose/tweet", "https://x.com/compose/post"):
             raise BrowserActionError("unsupported_dom")
         return await self._submit(text, composer, "post", media=media, media_manifest=media_manifest,
                                   submission_route=submission_route)

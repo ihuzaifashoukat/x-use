@@ -7,6 +7,7 @@ and request prompt ``dm-message-request-prompt`` with
 ``dm-message-request-accept-button``). They use fictional data without live X
 authentication; live validation is performed separately.
 """
+import asyncio
 import json
 import time
 
@@ -320,6 +321,56 @@ async def test_main_chat_opens_by_id_after_reading_a_request_folder(app, folder,
     assert result["messages"][0]["text"] == "Main inbox note"
     assert app.page.url == "https://x.com/i/chat/10-20"
     assert len([r for r in app.requests if r[2] == "document"]) == 1
+
+
+BACK_CLICK = "back.onclick=()=>{folder=folder==='other'?'requests':'inbox';selection='all';selectedId=null;history.pushState(null,'',paths[folder]);render();};"
+
+
+async def open_request_then_go_back_to_chat(app):
+    """Back changes the address to the earlier chat; its panel arrives on ``chat-arrives``."""
+    body = request_spa_document(back_outside=True, has_other=False)
+    assert body.count(BACK_CLICK) == 1
+    app.document("/i/chat", body.replace(BACK_CLICK, """back.onclick=()=>{
+      folder='inbox';selection='all';history.pushState(null,'','/i/chat/10-20');render();
+      document.addEventListener('chat-arrives',()=>{selectedId='10-20';render();},{once:true});};"""))
+    await app.page.goto("https://x.com/i/chat")
+    await app.adapter.get_inbox(folder="requests")
+    assert (await app.adapter.get_conversation("10-51"))["messages"][0]["text"] == "Writable request hello"
+
+
+async def test_back_never_treats_the_old_request_panel_as_the_earlier_chat(app):
+    await open_request_then_go_back_to_chat(app)
+    app.adapter.recipient_validator = lambda handle: None
+    with pytest.raises(BrowserActionError, match="conversation_mismatch"):
+        await app.adapter.get_conversation("10-20")
+    with pytest.raises(BrowserActionError, match="conversation_mismatch"):
+        await app.adapter.send_message("10-20", "Never send this")
+    assert await app.clicks() == 0
+
+
+async def test_back_reads_the_earlier_chat_once_its_panel_arrives(app):
+    await open_request_then_go_back_to_chat(app)
+    wait = app.adapter._wait_conversation_transition
+
+    async def arriving(*args):
+        await app.page.evaluate("() => document.dispatchEvent(new Event('chat-arrives'))")
+        await wait(*args)
+    app.adapter._wait_conversation_transition = arriving
+    result = await app.adapter.get_conversation("10-20")
+    assert result["messages"][0]["text"] == "Main inbox note"
+    assert app.page.url == "https://x.com/i/chat/10-20"
+
+
+async def test_back_that_leads_away_from_the_inbox_stops(app):
+    body = request_spa_document(back_outside=True)
+    assert body.count(BACK_CLICK) == 1
+    app.document("/i/chat", body.replace(BACK_CLICK, "back.onclick=()=>{folder=folder==='other'?'requests':'other';"
+                                         "history.pushState(null,'',paths[folder]);render();};"))
+    await app.page.goto("https://x.com/i/chat")
+    await app.adapter.get_inbox(folder="other")
+    with pytest.raises(BrowserActionError, match="unsupported_dom") as caught:
+        await asyncio.wait_for(app.adapter.get_inbox(), 20)
+    assert "check=request_folder_back_timeout" in caught.value.detail
 
 
 async def test_send_to_unaccepted_request_raises_acceptance_required_without_typing(app):

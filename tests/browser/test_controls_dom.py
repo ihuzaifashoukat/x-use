@@ -94,22 +94,43 @@ def unfollow_page(prompt='alice', change=UNFOLLOWED, *, initial='unfollow', butt
       <button data-testid="confirmationSheetConfirm" onclick="{change}">Unfollow</button></div>'''
 
 
-async def test_delete_waits_for_a_menu_button_that_mounts_after_the_post(app):
-    app.adapter.account = {'self_handles': ['alice']}
-    caret = '<button data-testid="caret" onclick="document.querySelector(\'[role=menu]\').hidden=false">More</button>'
+CARET = '<button data-testid="caret" onclick="document.querySelector(\'[role=menu]\').hidden=false">More</button>'
+
+
+def mount_caret_while_waiting(app, script=''):
+    """Mount the post's menu button once x-use starts to wait for it, never before."""
     body = owned_post('delete')
-    assert caret in body
-    app.document('/alice/status/123', body.replace(caret, '<template id="late">' + caret + '</template>'))
+    assert CARET in body
+    app.document('/alice/status/123', body.replace(CARET, '<template id="late">' + CARET + '</template>'))
     reviewed = app.adapter._reviewed_post
 
-    async def mount_after_match(*args):
+    async def after_match(*args):
         found = await reviewed(*args)
-        await app.page.evaluate("""() => setTimeout(() => {
-          const late = document.querySelector('#late'); late.replaceWith(late.content);
-        }, 1000)""")
+        wait = app.adapter._wait_visible
+
+        async def mounted(*args, **kwargs):
+            app.adapter._wait_visible = wait
+            await app.page.evaluate("() => {const late = document.querySelector('#late'); late.replaceWith(late.content);"
+                                    + script + '}')
+            return await wait(*args, **kwargs)
+        app.adapter._wait_visible = mounted
         return found
-    app.adapter._reviewed_post = mount_after_match
+    app.adapter._reviewed_post = after_match
+
+
+async def test_delete_waits_for_a_menu_button_that_mounts_after_the_post(app):
+    app.adapter.account = {'self_handles': ['alice']}
+    mount_caret_while_waiting(app)
     assert (await app.adapter.delete_tweet(URL, 'before'))['success']
+
+
+async def test_delete_refuses_a_menu_that_opened_during_the_wait(app):
+    app.adapter.account = {'self_handles': ['alice']}
+    mount_caret_while_waiting(app, "document.querySelector('[role=menu]').hidden = false;")
+    with pytest.raises(BrowserActionError, match='unsupported_dom') as caught:
+        await app.adapter.delete_tweet(URL, 'before')
+    assert 'check=post_menu_already_open' in caught.value.detail
+    assert await app.page.locator('article').count() == 1
 
 
 async def test_missing_post_menu_button_is_named_in_the_error(app):
@@ -213,6 +234,23 @@ async def test_alertdialog_that_does_not_prove_the_unfollow_is_never_confirmed(a
     if case == 'no_dialog':
         body = body.replace('role="alertdialog"', 'class="sheet"').replace('[role=alertdialog]', '.sheet')
     app.document('/alice', body)
+    with pytest.raises(BrowserActionError):
+        await app.adapter.unfollow_profile('alice')
+    assert await app.page.locator('html').get_attribute('data-confirmed') is None
+
+
+@pytest.mark.parametrize('role', ['dialog', 'alertdialog'])
+async def test_sheet_swapped_after_the_review_is_never_confirmed(app, role):
+    app.adapter.action_confirmation_timeout_ms = 200
+    app.document('/alice', unfollow_page() + f'''<div role="{role}" id="bob" hidden>Unfollow @bob?
+      <button data-testid="confirmationSheetConfirm" onclick="document.documentElement.dataset.confirmed='yes'">Unfollow</button></div>''')
+    verify = app.adapter._verify_profile_target
+
+    async def swap(*args):
+        await verify(*args)
+        await app.page.evaluate("""() => {const alice = document.querySelector('[role=dialog]');
+          if (!alice.hidden) {alice.hidden = true; document.querySelector('#bob').hidden = false;}}""")
+    app.adapter._verify_profile_target = swap
     with pytest.raises(BrowserActionError):
         await app.adapter.unfollow_profile('alice')
     assert await app.page.locator('html').get_attribute('data-confirmed') is None

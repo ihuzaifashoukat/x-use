@@ -3,6 +3,7 @@ import pytest
 
 from xuse.browser.errors import BrowserActionError
 from test_messaging_dom import app, native_browser  # noqa: F401
+from test_post_dom import nested_reply_document
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
@@ -76,24 +77,43 @@ async def test_standalone_post_route_change_after_typing_stops_before_policy_and
     assert policy_checks == [] and await app.clicks() == 0
 
 
-def late_redirect(route):
-    """X replaces /compose/tweet after the page loads, then mounts the composer."""
-    return nested_post(hidden_outer=False) + f'''<style id="pending">#outer{{display:none}}</style><script>
-      setTimeout(()=>{{history.replaceState({{}}, '', '{route}');
-        setTimeout(()=>document.querySelector('#pending').remove(),300);}},300);</script>'''
+def redirect_while_waiting(app, script):
+    """Run ``script`` once post() starts to wait for the composer, as X's late redirect does."""
+    visible = app.adapter._visible_composer
+
+    async def redirected():
+        await app.page.evaluate(script)
+        return await visible()
+    app.adapter._visible_composer = redirected
+
+
+LATE_COMPOSER = '<style id="pending">#outer{display:none}</style>'
+SHOW_COMPOSER = "setTimeout(()=>document.querySelector('#pending').remove(),300);"
 
 
 async def test_post_submits_once_when_the_composer_mounts_after_a_late_redirect(app):
-    app.document("/compose/tweet", late_redirect("/compose/post"))
+    app.document("/compose/tweet", nested_post(hidden_outer=False) + LATE_COMPOSER)
+    redirect_while_waiting(app, "()=>{history.replaceState({}, '', '/compose/post');" + SHOW_COMPOSER + "}")
     result = await app.adapter.post("Reviewed standalone post")
     assert result["success"] and result["evidence"]["tweet_id"] == "124"
     assert await app.clicks() == 1
     assert await app.page.locator("html").get_attribute("data-submitted-text") == "Reviewed standalone post"
 
 
-async def test_post_never_types_in_a_composer_outside_the_compose_routes(app):
-    app.document("/compose/tweet", late_redirect("/home"))
+@pytest.mark.parametrize("route", ["/home", "/compose/post?in_reply_to=123"])
+async def test_post_never_types_in_a_composer_outside_the_compose_routes(app, route):
+    app.document("/compose/tweet", nested_post(hidden_outer=False) + LATE_COMPOSER)
+    redirect_while_waiting(app, "()=>{history.replaceState({}, '', '" + route + "');" + SHOW_COMPOSER + "}")
     with pytest.raises(BrowserActionError, match="unsupported_dom"):
         await app.adapter.post("Reviewed standalone post")
     assert await app.clicks() == 0
     assert await app.page.locator("#text").inner_text() == ""
+
+
+async def test_post_never_types_in_a_reply_composer(app):
+    app.document("/compose/tweet", nested_reply_document(modal_route="/compose/post"))
+    redirect_while_waiting(app, "()=>document.querySelector('#open-reply').click()")
+    with pytest.raises(BrowserActionError, match="unsupported_dom"):
+        await app.adapter.post("Reviewed standalone post")
+    assert await app.clicks() == 0
+    assert "Reviewed standalone post" not in await app.page.locator("body").inner_text()
