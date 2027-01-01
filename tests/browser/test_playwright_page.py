@@ -72,8 +72,9 @@ class Locator:
         if self.page.confirm_clicks and self.key == "like":
             self.page.unlike.visible = True
 
-    async def evaluate(self, _):
-        return self.snapshot
+    async def evaluate(self, script):
+        # A legacy control is live as soon as it is visible.
+        return True if "__react" in script else self.snapshot
 
     async def evaluate_all(self, _):
         return [child.snapshot for child in self.children or []]
