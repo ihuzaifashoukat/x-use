@@ -66,6 +66,8 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
       const cfg=CONFIG;
       const shadow=document.querySelector('#chat-host').attachShadow({mode:'open'});
       let folder='inbox', selection=cfg.selection, selectedId=null, sentCounter=0;
+      const accepted=JSON.parse(sessionStorage.getItem('accepted')||'[]');
+      for(const id of accepted) Object.assign(cfg.threads[id],{pending:false,folder:'inbox'});
       const paths={inbox:'/i/chat',requests:'/i/chat/requests',other:'/i/chat/requests/other'};
       const routeFor=id=>{
         const t=cfg.threads[id];
@@ -180,6 +182,7 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
               t.pending=false;
               if(cfg.acceptMode==='stay_writable'){render();return;}
               t.folder='inbox';
+              sessionStorage.setItem('accepted',JSON.stringify([...accepted,selectedId]));
               folder='inbox';
               if(cfg.acceptMode==='main_inbox'){
                 selectedId=null;
@@ -408,7 +411,7 @@ async def test_accept_request_moves_chat_to_main_inbox_and_allows_send_by_id(app
     assert sent["url"] == "https://x.com/i/chat/10-50"
     assert sent["message_id"] == _MSG_SENT
     assert await app.clicks() == 1
-    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
+    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"] * 3
 
 
 @pytest.mark.parametrize("has_other,expected_folders,expected_observed", [
