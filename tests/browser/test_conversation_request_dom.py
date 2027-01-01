@@ -326,39 +326,62 @@ async def test_main_chat_opens_by_id_after_reading_a_request_folder(app, folder,
 BACK_CLICK = "back.onclick=()=>{folder=folder==='other'?'requests':'inbox';selection='all';selectedId=null;history.pushState(null,'',paths[folder]);render();};"
 
 
-async def open_request_then_go_back_to_chat(app):
-    """Back changes the address to the earlier chat; its panel arrives on ``chat-arrives``."""
+STALE_BACK = {
+    "earlier_chat": "history.pushState(null,'','/i/chat/10-20');render();",
+    "inbox_then_earlier_chat": "history.pushState(null,'','/i/chat');render();"
+                               "setTimeout(()=>history.replaceState(null,'','/i/chat/10-20'),50);",
+}
+
+
+@pytest.mark.parametrize("landing", list(STALE_BACK))
+@pytest.mark.parametrize("reference", ["10-20", "@openreq"])
+async def test_leaving_an_open_request_never_writes_to_it_as_another_chat(app, landing, reference):
+    """X could keep the request's panel after Back, so x-use loads the inbox again instead."""
     body = request_spa_document(back_outside=True, has_other=False)
-    assert body.count(BACK_CLICK) == 1
-    app.document("/i/chat", body.replace(BACK_CLICK, """back.onclick=()=>{
-      folder='inbox';selection='all';history.pushState(null,'','/i/chat/10-20');render();
-      document.addEventListener('chat-arrives',()=>{selectedId='10-20';render();},{once:true});};"""))
+    assert body.count(BACK_CLICK) == 1 and body.count("t.messages.push(msg);") == 1
+    app.document("/i/chat", body.replace(BACK_CLICK, "back.onclick=()=>{folder='inbox';selection='all';" + STALE_BACK[landing] + "};")
+                 .replace("t.messages.push(msg);", "t.messages.push(msg);document.documentElement.dataset.sentTo=selectedId;"))
     await app.page.goto("https://x.com/i/chat")
     await app.adapter.get_inbox(folder="requests")
     assert (await app.adapter.get_conversation("10-51"))["messages"][0]["text"] == "Writable request hello"
-
-
-async def test_back_never_treats_the_old_request_panel_as_the_earlier_chat(app):
-    await open_request_then_go_back_to_chat(app)
+    assert (await app.adapter.get_inbox())["folder"] == "inbox"
     app.adapter.recipient_validator = lambda handle: None
-    with pytest.raises(BrowserActionError, match="conversation_mismatch"):
-        await app.adapter.get_conversation("10-20")
-    with pytest.raises(BrowserActionError, match="conversation_mismatch"):
-        await app.adapter.send_message("10-20", "Never send this")
-    assert await app.clicks() == 0
+    if reference == "10-20":
+        assert (await app.adapter.send_message(reference, "Exact chat only"))["conversation_id"] == "10-20"
+        assert await app.page.locator("html").get_attribute("data-sent-to") == "10-20"
+    else:
+        with pytest.raises(BrowserActionError):
+            await app.adapter.send_message(reference, "Exact chat only")
+        assert await app.clicks() == 0
 
 
-async def test_back_reads_the_earlier_chat_once_its_panel_arrives(app):
-    await open_request_then_go_back_to_chat(app)
-    wait = app.adapter._wait_conversation_transition
+async def test_request_that_loads_after_back_is_never_used_as_another_chat(app):
+    body = request_spa_document(back_outside=True, has_other=False)
+    assert body.count(BACK_CLICK) == 1 and body.count("if(selectedId&&cfg.threads[selectedId]){") == 1
+    app.document("/i/chat", body.replace("if(selectedId&&cfg.threads[selectedId]){", "if(window.loaded&&selectedId&&cfg.threads[selectedId]){")
+                 .replace(BACK_CLICK, "back.onclick=()=>{folder='inbox';selection='all';window.loaded=true;"
+                                      "history.pushState(null,'','/i/chat/10-20');render();};"))
+    await app.page.goto("https://x.com/i/chat")
+    await app.adapter.get_inbox(folder="requests")
+    with pytest.raises(BrowserActionError):
+        await app.adapter.get_conversation("10-51")
+    assert app.page.url.endswith("/i/chat/requests/10-51")
+    assert (await app.adapter.get_inbox())["folder"] == "inbox"
+    assert app.page.url == "https://x.com/i/chat"
 
-    async def arriving(*args):
-        await app.page.evaluate("() => document.dispatchEvent(new Event('chat-arrives'))")
-        await wait(*args)
-    app.adapter._wait_conversation_transition = arriving
-    result = await app.adapter.get_conversation("10-20")
-    assert result["messages"][0]["text"] == "Main inbox note"
-    assert app.page.url == "https://x.com/i/chat/10-20"
+
+async def test_back_without_an_open_chat_keeps_the_unlocked_page(app):
+    """Back can land on the chat that was open before Requests, with a fresh panel."""
+    body = request_spa_document(back_outside=True, has_other=False)
+    assert body.count(BACK_CLICK) == 1
+    app.document("/i/chat", body.replace(BACK_CLICK, "back.onclick=()=>{folder='inbox';selection='all';selectedId='10-20';"
+                                         "history.pushState(null,'','/i/chat/10-20');render();};"))
+    await app.page.goto("https://x.com/i/chat")
+    assert (await app.adapter.get_conversation("10-20"))["messages"][0]["text"] == "Main inbox note"
+    await app.adapter.get_inbox(folder="requests")
+    assert (await app.adapter.get_inbox())["folder"] == "inbox"
+    assert (await app.adapter.get_conversation("10-20"))["messages"][0]["text"] == "Main inbox note"
+    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
 
 
 async def test_back_that_leads_away_from_the_inbox_stops(app):

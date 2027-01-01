@@ -90,7 +90,7 @@ UNFOLLOWED = "document.querySelector('[data-testid$=-unfollow]').dataset.testid=
 def unfollow_page(prompt='alice', change=UNFOLLOWED, *, initial='unfollow', buttons=1):
     button = f'<button data-testid="123-{initial}" onclick="document.querySelector(\'[role=dialog]\').hidden=false">Following</button>'
     return f'''<div><div data-testid="UserName">@alice</div>{button * buttons}</div>
-      <div role="dialog" hidden>Unfollow @{prompt}?
+      <div role="dialog" hidden><h1>Unfollow @{prompt}?</h1>
       <button data-testid="confirmationSheetConfirm" onclick="{change}">Unfollow</button></div>'''
 
 
@@ -169,7 +169,7 @@ def chat_controls(operation, *, effect=True, request=False):
     body = body.replace('</header>', '<button aria-label="More options" onclick="document.querySelector(\'[role=menu]\').hidden=false">More</button></header>')
     deletion = "document.querySelector('[data-testid=DMConversationView]').remove();history.replaceState({},'', '/messages');document.querySelector('#toast').hidden=false" if effect else ''
     return body + f'''<div role="menu" tabindex="-1" hidden onkeydown="if(event.key==='Escape')this.hidden=true"><button role="menuitem" onclick="{change}">{label}</button></div>
-        <div role="dialog" hidden>Delete conversation?<button data-testid="confirmationSheetConfirm" onclick="{deletion}">Delete</button></div>
+        <div role="dialog" hidden><h1>Delete conversation?</h1><button data-testid="confirmationSheetConfirm" onclick="{deletion}">Delete</button></div>
         <div id="toast" data-testid="toast" hidden>Conversation deleted.</div>'''
 
 
@@ -203,7 +203,7 @@ def as_alertdialog(body, wrapper):
     """X's confirm sheet is an alertdialog; its wrapper can have no size of its own."""
     style = ''
     if wrapper == 'zero_size':
-        style = '<style>[role=alertdialog]{width:0;height:0}[role=alertdialog] button{position:fixed;top:20px;left:20px}</style>'
+        style = '<style>[role=alertdialog]{width:0;height:0}[role=alertdialog] :is(h1,h2,button){position:fixed;left:20px}[role=alertdialog] button{top:90px}</style>'
     return style + body.replace('role="dialog"', 'role="alertdialog"').replace('[role=dialog]', '[role=alertdialog]')
 
 
@@ -224,13 +224,15 @@ async def test_alertdialog_confirm_sheets(app, action, wrapper):
     assert result['success'] and result['status'] == 'confirmed'
 
 
-@pytest.mark.parametrize('case', ['wrong_handle', 'two_sheets', 'no_dialog'])
+@pytest.mark.parametrize('case', ['wrong_handle', 'hidden_handle', 'two_sheets', 'no_dialog'])
 async def test_alertdialog_that_does_not_prove_the_unfollow_is_never_confirmed(app, case):
     app.adapter.action_confirmation_timeout_ms = 200
     change = "document.documentElement.dataset.confirmed='yes'"
-    body = as_alertdialog(unfollow_page('bob' if case == 'wrong_handle' else 'alice', change), 'sized')
+    body = as_alertdialog(unfollow_page('bob' if case in ('wrong_handle', 'hidden_handle') else 'alice', change), 'sized')
+    if case == 'hidden_handle':
+        body = body.replace('<h1>', '<h1><span hidden>Unfollow @alice?</span></h1><h1>')
     if case == 'two_sheets':
-        body += '<div role="alertdialog">Unfollow @alice?<button data-testid="confirmationSheetConfirm" onclick="' + change + '">Unfollow</button></div>'
+        body += '<div role="alertdialog"><h1>Unfollow @alice?</h1><button data-testid="confirmationSheetConfirm" onclick="' + change + '">Unfollow</button></div>'
     if case == 'no_dialog':
         body = body.replace('role="alertdialog"', 'class="sheet"').replace('[role=alertdialog]', '.sheet')
     app.document('/alice', body)
@@ -242,7 +244,7 @@ async def test_alertdialog_that_does_not_prove_the_unfollow_is_never_confirmed(a
 @pytest.mark.parametrize('role', ['dialog', 'alertdialog'])
 async def test_sheet_swapped_after_the_review_is_never_confirmed(app, role):
     app.adapter.action_confirmation_timeout_ms = 200
-    app.document('/alice', unfollow_page() + f'''<div role="{role}" id="bob" hidden>Unfollow @bob?
+    app.document('/alice', unfollow_page() + f'''<div role="{role}" id="bob" hidden><h1>Unfollow @bob?</h1>
       <button data-testid="confirmationSheetConfirm" onclick="document.documentElement.dataset.confirmed='yes'">Unfollow</button></div>''')
     verify = app.adapter._verify_profile_target
 
@@ -330,7 +332,7 @@ async def test_preexisting_delete_notification_is_not_new_evidence(app):
 @pytest.mark.parametrize('identity', ['alice', 'bob'])
 async def test_two_step_conversation_info_menu_requires_same_participant(app, identity):
     body = chat_controls('mute').replace("document.querySelector('[role=menu]').hidden=false", "document.querySelector('#info').hidden=false")
-    start = body.index('<div role="dialog" hidden>Delete conversation?')
+    start = body.index('<div role="dialog" hidden><h1>Delete conversation?')
     end = body.index('</div>', start) + len('</div>')
     body = body[:start] + body[end:]
     body += f'''<div role="dialog" id="info" hidden><div>Conversation info</div><div>@{identity}</div>

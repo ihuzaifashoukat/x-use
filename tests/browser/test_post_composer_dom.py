@@ -4,6 +4,7 @@ import pytest
 from xuse.browser.errors import BrowserActionError
 from test_messaging_dom import app, native_browser  # noqa: F401
 from test_post_dom import nested_reply_document
+from test_quote_post_dom import quote_document
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
@@ -110,9 +111,14 @@ async def test_post_never_types_in_a_composer_outside_the_compose_routes(app, ro
     assert await app.page.locator("#text").inner_text() == ""
 
 
-async def test_post_never_types_in_a_reply_composer(app):
-    app.document("/compose/tweet", nested_reply_document(modal_route="/compose/post"))
-    redirect_while_waiting(app, "()=>document.querySelector('#open-reply').click()")
+@pytest.mark.parametrize("kind", ["reply", "quote"])
+async def test_post_never_types_in_a_composer_that_shows_another_post(app, kind):
+    if kind == "reply":
+        app.document("/compose/tweet", nested_reply_document(modal_route="/compose/post"))
+        redirect_while_waiting(app, "()=>document.querySelector('#open-reply').click()")
+    else:
+        app.document("/compose/tweet", quote_document())
+        redirect_while_waiting(app, "()=>{document.querySelector('#open-repost').click();document.querySelector('#quote-option').click()}")
     with pytest.raises(BrowserActionError, match="unsupported_dom"):
         await app.adapter.post("Reviewed standalone post")
     assert await app.clicks() == 0

@@ -43,7 +43,7 @@ class ControlsMixin:
         count = await sheet.count()
         if count != 1:
             raise await self._dom_error('unsupported_dom', action + '_confirm_dialog', count=count, **detail)
-        reviewed = sheet.filter(has_text=prompt)
+        reviewed = sheet.filter(has=self.page.get_by_text(prompt).locator('visible=true'))
         if await reviewed.count() != 1:
             raise await self._dom_error(reason, action + '_confirm_prompt_mismatch', **detail)
         return reviewed.locator(confirm)

@@ -1367,6 +1367,7 @@ class MessagingMixin:
         await self._wait_inbox_condition(dismissed, check="request_info_dismiss_timeout")
 
     async def _prepare_inbox_view(self, folder: str, inbox_filter: str) -> tuple[Any, str, str | None, str]:
+        """Open a folder without losing the unlocked page, unless an open request could outlive Back."""
         await self._open_inbox()
         desired_path = _FOLDER_PATHS[folder]
         while self._request_folder() is not None and self._request_folder() != folder:
@@ -1374,15 +1375,18 @@ class MessagingMixin:
                 break
             previous = self._request_folder()
             await self._dismiss_request_info()
-            back = await self._wait_one(self.page.locator(_REQUEST_BACK), check="prepare_inbox_request_back", expected=desired_path)
-            panel = await self._conversation_transition_snapshot()
-            await back.click()
+            request_selected = self._inbox_path() != _FOLDER_PATHS[previous]
+            if request_selected or await self._any_visible(self.page.locator(f"{_HEADER}, {_ENTRIES}")):
+                await self.navigate("https://x.com/i/chat")
+                await self._wait_messaging_view()
+                break
+            await (await self._wait_one(
+                self.page.locator(_REQUEST_BACK), check="prepare_inbox_request_back", expected=desired_path,
+            )).click()
             async def moved():
                 current = self._request_folder()
                 return (previous == "other" and current == "requests") or (current is None and self._native_main_inbox_route())
             await self._wait_inbox_condition(moved, check="request_folder_back_timeout", expected=desired_path)
-            if self._inbox_path() not in _FOLDER_PATHS.values():
-                self._pending_conversation_transition = (self.page.url.rstrip("/"), panel)
         if folder != "inbox":
             if self._request_folder() is None:
                 if not await self._native_inbox_menu("requests"):

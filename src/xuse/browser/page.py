@@ -975,7 +975,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
 
     async def _verify_standalone(self, composer):
         """A reply or quote composer shows the other post, so its text is not a standalone post."""
-        if await composer.locator(_CARD + ', [data-testid="quoteTweet"]').count():
+        if await composer.locator(_CARD + ', ' + _EMBEDDED).count():
             raise BrowserActionError("unsupported_dom")
 
     async def _verify_quote_target(self, composer, author):
@@ -1024,8 +1024,6 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             await self._verify_reply_target(composer, target, reply_snapshot, reply_route)
         if quote_author is not None:
             await self._verify_quote_target(composer, quote_author)
-        if target is None and quote_author is None:
-            await self._verify_standalone(composer)
         if reply_route is not None and self.page.url != reply_route:
             raise BrowserActionError("tweet_not_found")
         if submission_route is not None:
