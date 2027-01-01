@@ -122,7 +122,7 @@ async def test_reply_without_proof_of_the_target_never_submits(app, route):
 
 
 def profile(handle="alice", label="Follow", *, flips=True, shown=None, extra=""):
-    flip = ("this.setAttribute('aria-label','Following @" + (shown or handle) + "');" if flips else "")
+    flip = ("this.setAttribute('aria-label','Unfollow @" + (shown or handle) + "');" if flips else "")
     return f'''<div><span><h1 dir="auto">Alice A</h1><span><span dir="ltr">@{shown or handle}</span></span></span>
       <div dir="auto"><span>Bio</span></div><a href="/{handle}/following"><span>42</span></a>
       <button aria-label="Turn on post notifications" type="button"></button>
@@ -138,8 +138,9 @@ async def test_follow_clicks_only_the_named_account(app, label):
     assert result["success"] and result["status"] == "confirmed" and await app.clicks() == 1
 
 
-async def test_follow_reports_an_account_already_followed_without_a_click(app):
-    modern(app, "/alice", profile(label="Following"))
+@pytest.mark.parametrize("label", ["Unfollow", "Following"])
+async def test_follow_reports_an_account_already_followed_without_a_click(app, label):
+    modern(app, "/alice", profile(label=label))
     assert (await app.adapter.follow("alice"))["status"] == "already_done"
     assert await app.clicks() == 0
 
@@ -148,6 +149,37 @@ async def test_follow_without_a_confirmed_state_is_unknown(app, monkeypatch):
     modern(app, "/alice", profile(flips=False))
     with pytest.raises(BrowserActionError, match="outcome_unknown"):
         await app.adapter.follow("alice")
+
+
+def server_markup(selector, *, live_after_ms=None):
+    """Mark the page as the real app. Its controls do nothing until React attaches."""
+    attach = "" if live_after_ms is None else f"setTimeout(()=>{{armed=true;node['__reactProps$test']={{}};}},{live_after_ms});"
+    return f'''<script>(() => {{document.documentElement.dataset.appVersion='test';
+      const node=document.querySelector(`{selector}`);let armed=false;{attach}
+      node.addEventListener('click',event=>{{if(!armed){{event.stopImmediatePropagation();
+        document.documentElement.dataset.earlyClicks='1';}}}},true);}})()</script>'''
+
+
+async def early_clicks(app):
+    return await app.page.locator("html").get_attribute("data-early-clicks")
+
+
+FOLLOW_ALICE = '[aria-label="Follow @alice"]'
+
+
+async def test_follow_waits_until_the_app_handles_the_button(app):
+    modern(app, "/alice", profile(extra=server_markup(FOLLOW_ALICE, live_after_ms=700)))
+    assert (await app.adapter.follow("alice"))["status"] == "confirmed"
+    assert await app.clicks() == 1 and await early_clicks(app) is None
+
+
+async def test_a_control_that_never_becomes_live_is_not_clicked(app, monkeypatch):
+    original = app.adapter._wait_live
+    monkeypatch.setattr(app.adapter, "_wait_live", lambda control: original(control, timeout=0.3))
+    modern(app, "/alice", profile(extra=server_markup(FOLLOW_ALICE)))
+    with pytest.raises(BrowserActionError, match="unsupported_dom"):
+        await app.adapter.follow("alice")
+    assert await app.clicks() == 0 and await early_clicks(app) is None
 
 
 async def test_follow_on_another_profile_never_clicks(app):
@@ -166,7 +198,7 @@ def row(handle, *, label="Follow back", bio=""):
 async def test_connections_read_one_row_per_named_button(app):
     tabs = '<div role="tablist"><a role="tab" href="/fixture/followers">Followers</a></div>'
     modern(app, "/fixture/followers", tabs + "<div>" + row("alice", bio='Works with <a href="/carol">@carol</a>') +
-           row("bob", label="Following") + "</div></main><aside>" + row("dave") + "</aside><main hidden>")
+           row("bob", label="Unfollow") + "</div></main><aside>" + row("dave") + "</aside><main hidden>")
     result = await app.adapter.get_profile_connections("fixture", "followers")
     assert [item["handle"] for item in result["connections"]] == ["alice", "bob"]
     assert "@carol" in result["connections"][0]["visible_text"] and "bob" not in result["connections"][0]["visible_text"]

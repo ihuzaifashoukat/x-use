@@ -45,9 +45,14 @@ _MODERN_MENU_ITEMS = {"retweetConfirm": "Repost", "unretweetConfirm": "Undo repo
 _MODERN_COMPOSER = '[role="dialog"]:visible:has(form textarea)'
 _MODERN_TOAST = '[data-sonner-toast], section[aria-label^="Notifications"] li'
 _MODERN_FOLLOW = 'main button[aria-label="{} @{}" i]:not(article *):not(aside *):visible'
+# X names the state by its action: the button of a followed account reads "Unfollow @name".
+_MODERN_FOLLOWED = _MODERN_FOLLOW.format("Unfollow", "{0}") + ", " + _MODERN_FOLLOW.format("Following", "{0}")
+# The server sends finished markup, and React attaches to it seconds later. A click before that does nothing.
+_MODERN_LIVE = """node => !document.documentElement.hasAttribute('data-app-version') ||
+  node.hasAttribute('data-testid') || Object.keys(node).some(key => key.startsWith('__react'))"""
 _URL = re.compile(r"https?://\S+", re.I)
 _MODERN_CONNECTIONS = r"""limit => {
-  const label = /^(?:Follow|Follow back|Following|Requested|Pending|Unblock|Blocked) @([A-Za-z0-9_]{1,15})$/;
+  const label = /^(?:Follow|Follow back|Following|Unfollow|Requested|Pending|Unblock|Blocked) @([A-Za-z0-9_]{1,15})$/;
   const visible = node => !!node.getClientRects().length && getComputedStyle(node).visibility === 'visible';
   const main = [...document.querySelectorAll('main')].filter(visible);
   if (main.length !== 1) return null;
@@ -618,11 +623,27 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             selector += ', :scope:not([data-testid="tweet"]) ' + _MODERN_CONTROLS[testid] + _MODERN_OWN
         return card.locator(selector)
 
+    async def _wait_live(self, control, timeout=15):
+        """Wait until the app handles events on a control; raise before any click when it never does."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                # Patchright evaluates in an isolated world by default, where React's own keys are not visible.
+                live = await control.evaluate(_MODERN_LIVE, isolated_context=False)
+            except TypeError:
+                live = await control.evaluate(_MODERN_LIVE)
+            if live:
+                return
+            if time.monotonic() >= deadline:
+                raise BrowserActionError("unsupported_dom")
+            await asyncio.sleep(0.1)
+
     async def _action_button(self, card, testid):
         control = self._target_control(card, testid)
         await self._wait_visible(control)
         if await control.count() != 1:
             raise BrowserActionError("unsupported_dom")
+        await self._wait_live(control)
         return control
 
     async def _open_confirm_menu(self, trigger, testid):
@@ -779,7 +800,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         if self.page.url.rstrip("/").lower() != target.lower():
             raise BrowserActionError("profile_mismatch")
         column = self.page.get_by_test_id("primaryColumn")
-        modern = self.page.locator('main button[aria-label*="Follow"][aria-label*=" @"]:visible')
+        modern = self.page.locator('main button[aria-label*="follow" i][aria-label*=" @"]:visible')
         await self._wait_visible(column.or_(modern))
         if not await column.count():
             rows = await self.page.evaluate(_MODERN_CONNECTIONS, limit)
@@ -881,7 +902,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         handle = _handle(handle)
         await self.navigate("https://x.com/" + handle)
         header = self.page.get_by_test_id("UserName").filter(has=self.page.get_by_text(re.compile("^@" + re.escape(handle) + "$", re.I), exact=True))
-        modern = self.page.locator(", ".join(_MODERN_FOLLOW.format(word, handle) for word in ("Follow", "Follow back", "Following")))
+        modern = self.page.locator(", ".join(_MODERN_FOLLOW.format(word, handle) for word in ("Follow", "Follow back", "Following", "Unfollow")))
         await self._wait_visible(header.or_(modern))
         if not await header.count():
             return await self._modern_follow(handle)
@@ -910,12 +931,13 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                     or await self.page.evaluate(_MODERN_PROFILE, handle) is None):
                 raise BrowserActionError("profile_mismatch")
         await verify()
-        inverse = self.page.locator(_MODERN_FOLLOW.format("Following", handle))
+        inverse = self.page.locator(_MODERN_FOLLOWED.format(handle))
         if await self._is_visible(inverse):
             return self._result("follow", "already_done", handle=handle, observed="following_control")
         button = self.page.locator(_MODERN_FOLLOW.format("Follow", handle) + ", " + _MODERN_FOLLOW.format("Follow back", handle))
         if await button.count() != 1:
             raise BrowserActionError("unsupported_dom")
+        await self._wait_live(button)
         await verify()
         self._before_write()
         await button.click()
@@ -1141,6 +1163,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             if await composer.count() != 1 or await textbox.count() != 1 or await button.count() != 1:
                 raise BrowserActionError("unsupported_dom")
         await verify()
+        await self._wait_live(textbox)
         if (await textbox.input_value()).strip():
             raise BrowserActionError("composer_not_empty")
         before = await self._submission_baseline()
@@ -1238,6 +1261,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         if await self.page.locator('[data-testid="tweetButton"]:visible, ' + _MODERN_COMPOSER).count():
             raise BrowserActionError("composer_not_empty")
         button = await self._wait_visible(self._target_control(card, "reply"))
+        await self._wait_live(button)
         await self._verify_action_target(card, target)
         await button.click()
         composer = await self._visible_composer()
