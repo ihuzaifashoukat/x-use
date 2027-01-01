@@ -21,9 +21,11 @@ project follows [semantic versioning](https://semver.org/). See
   posts, `unfollow_profile`, `delete_tweet`, `edit_tweet` and analytics still
   stop with `unsupported_dom` on the new app.
 - A write waits until the current X web app handles events on its control. The
-  page shows finished buttons up to three seconds before that, so an early like,
-  repost, bookmark, reply or follow click did nothing and ended as
-  `outcome_unknown`. A control that never becomes live is not clicked.
+  page can show finished buttons about three seconds before that, and a click in
+  that gap has no handler. A control that never becomes live is not clicked.
+- `get_profile` and `follow_profile` work on profiles where X shows the join date
+  as plain text followed by an arrow icon. Before, the profile reader stopped with
+  an error there, and a follow ended as `outcome_unknown` without a click.
 - `get_profile_connections` reads followers and following on the current X web
   app.
 - `unlock_inbox` works again on the current chat passcode gate (issue #51). The gate

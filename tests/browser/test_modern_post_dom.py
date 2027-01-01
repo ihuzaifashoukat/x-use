@@ -446,6 +446,14 @@ async def test_profile_reads_message_button_and_location(app, button, expected):
     assert (profile["location"], profile["website"], profile["joined"]) == ("Kolkata", "example.org", "Joined December 2015")
 
 
+async def test_profile_reads_a_join_date_that_is_plain_text_before_an_arrow_icon(app):
+    modern(app, "/someuser", _PROFILE.format(follows="").replace(
+        '<div><svg data-icon="icon-calendar"></svg><a href="/someuser/about">Joined December 2015</a></div>',
+        '<span><svg data-icon="icon-calendar"></svg>Joined December 2015<svg data-icon="icon-chevron-right-md"></svg></span>'))
+    profile = await app.adapter.get_profile("someuser")
+    assert (profile["website"], profile["joined"]) == ("example.org", "Joined December 2015")
+
+
 async def test_a_bio_that_mentions_the_handle_cannot_stand_in_for_the_owner(app):
     page = _PROFILE.format(follows="").replace('<span dir="ltr">@someuser</span>', '<span dir="ltr">@impostor</span>')
     modern(app, "/someuser", page.replace("Building things. ", 'I know <span dir="ltr">@someuser</span> '))

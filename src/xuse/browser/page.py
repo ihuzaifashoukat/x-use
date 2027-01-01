@@ -335,8 +335,11 @@ _MODERN_PROFILE = r"""handle => {
     .find(a => a.getAttribute('href').toLowerCase() === '/' + handle.toLowerCase() + suffix && visible(a)) || null;
   const row = icon => {
     const icons = [...header.querySelectorAll(`svg[data-icon="${icon}"]`)].filter(node => !node.closest('article, button'));
-    const value = icons.length === 1 ? icons[0].nextElementSibling : null;
-    return value && visible(value) ? value.innerText.trim() || null : null;
+    // The value is an element or plain text, and another icon can follow it.
+    let value = icons.length === 1 ? icons[0].nextSibling : null;
+    while (value && !value.textContent.trim()) value = value.nextSibling;
+    const owner = value && (value.nodeType === Node.TEXT_NODE ? value.parentElement : value);
+    return owner && visible(owner) ? (value.innerText ?? value.textContent).trim() || null : null;
   };
   const bio = header.querySelector('div[dir="auto"]:not(a *, button *, article *)');
   const followers = link('/verified_followers') || link('/followers');
