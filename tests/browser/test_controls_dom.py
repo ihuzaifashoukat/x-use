@@ -213,12 +213,22 @@ def nested_sheets(body):
       inner.setAttribute('role','alertdialog');inner.append(...outer.childNodes);outer.append(inner);</script>'''
 
 
-@pytest.mark.parametrize('wrapper', ['sized', 'zero_size', 'nested'])
+def native_sheet(body):
+    """The confirmation is a <dialog>, which has the dialog role without a role attribute."""
+    return body.replace('[role=dialog]', '.sheet') + '''<script>const outer=document.querySelector('[role=dialog]'),sheet=document.createElement('dialog');
+      sheet.className='sheet';sheet.open=sheet.hidden=true;sheet.append(...outer.childNodes);outer.replaceWith(sheet);</script>'''
+
+
+LAYOUTS = {'sized': lambda body: as_alertdialog(body, 'sized'), 'zero_size': lambda body: as_alertdialog(body, 'zero_size'),
+           'nested': nested_sheets, 'native': native_sheet}
+
+
+@pytest.mark.parametrize('wrapper', list(LAYOUTS))
 @pytest.mark.parametrize('action', ['unfollow_profile', 'delete_tweet', 'delete_conversation'])
 async def test_alertdialog_confirm_sheets(app, action, wrapper):
     app.adapter.account = {'self_handles': ['alice']}
     app.adapter.action_confirmation_timeout_ms = 200
-    layout = nested_sheets if wrapper == 'nested' else lambda body: as_alertdialog(body, wrapper)
+    layout = LAYOUTS[wrapper]
     if action == 'unfollow_profile':
         app.document('/alice', layout(unfollow_page()))
         result = await app.adapter.unfollow_profile('alice')

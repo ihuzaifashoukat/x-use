@@ -116,7 +116,7 @@ OTHER_POST = {
     "quote": '<div role="link"><span>@person</span><time>Earlier</time><div data-testid="tweetText">The exact original post</div></div>',
     "framed_quote": '<div data-slot="embedded-tweet-frame"><article><div data-post-avatar></div>The exact original post</article></div>',
     "mention": '<div role="link">@person</div>',
-    "link_card": '<div role="link">example.com<span>A page title</span></div>',
+    "link_card": '<div role="link">example.com<span>A page title</span><time hidden>Yesterday</time></div>',
 }
 
 

@@ -30,7 +30,7 @@ _CARD = _LEGACY_CARD + ', ' + _MODERN_CARD
 _EMBEDDED = '[data-slot="embedded-tweet-frame"], [data-testid="quoteTweet"], div[role="link"]'
 _UNFRAMED_CARD = ':is(' + _CARD + '):not(:is(' + _EMBEDDED + ') *)'
 _QUOTED_POST = ('[data-slot="embedded-tweet-frame"], [data-testid="quoteTweet"], '
-                'div[role="link"]:has(time, [data-testid="tweetText"])')
+                'div[role="link"]:has(time:visible, [data-testid="tweetText"]:visible)')
 _MODERN_OWN = ':not(article article *):not(:is(' + _EMBEDDED + ') *)'
 _WRITTEN = 'div[dir="auto"][lang], [id$="-text"], [id$="-attachments"], [id$="-social"], [id$="-reply"]'
 _QUOTED_DESCENDANTS = '[data-testid="quoteTweet"] *, div[role="link"] *, article[data-testid="tweet"] article[data-testid="tweet"] *'
