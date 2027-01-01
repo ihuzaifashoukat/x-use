@@ -5,7 +5,7 @@ permission to use private APIs or act on a nearby post/conversation.
 """
 import asyncio
 import re
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from .errors import BrowserActionError, BrowserBlocked
 from .messaging import (
@@ -30,6 +30,20 @@ class ControlsMixin:
                 )
             raise BrowserActionError(reason)
         return locator
+
+    def _dialogs(self):
+        return self.page.get_by_role('dialog').or_(self.page.get_by_role('alertdialog'))
+
+    async def _confirm_sheet(self, action, **detail):
+        """Return the open confirmation sheet and its only visible confirm button."""
+        confirm = self.page.locator('[data-testid="confirmationSheetConfirm"]:visible')
+        await self._wait_visible(confirm)
+        await self._control_one(confirm, check=action + '_confirm_button', **detail)
+        sheet = self._dialogs().filter(has=confirm)
+        count = await sheet.count()
+        if count != 1:
+            raise await self._dom_error('unsupported_dom', action + '_confirm_dialog', count=count, **detail)
+        return sheet, confirm
 
     async def _control_observe(self, predicate, *, on_timeout=None):
         deadline = asyncio.get_running_loop().time() + self.action_confirmation_timeout_ms / 1000
@@ -322,15 +336,9 @@ class ControlsMixin:
         await self._verify_profile_target(header, handle)
         self._before_write()
         await source.click()
-        dialog = self.page.get_by_role('dialog').filter(has=self.page.get_by_test_id('confirmationSheetConfirm'))
-        await self._wait_visible(dialog)
-        await self._control_one(dialog, check='unfollow_confirm_dialog', expected_handle=handle, include_folder=False)
+        dialog, confirm = await self._confirm_sheet('unfollow', expected_handle=handle, include_folder=False)
         if not re.search(r'@' + re.escape(handle) + r'(?![A-Za-z0-9_])', await dialog.inner_text(), re.I):
             raise BrowserActionError('profile_mismatch')
-        confirm = await self._control_one(
-            dialog.get_by_test_id('confirmationSheetConfirm'),
-            check='unfollow_confirm_button', root=dialog, expected_handle=handle, include_folder=False,
-        )
         await self._verify_profile_target(header, handle)
         self._before_write()
         await confirm.click()
@@ -361,11 +369,12 @@ class ControlsMixin:
             raise BrowserActionError('stale_review')
 
     async def _post_menu(self, card, target, expected_text, label):
-        if await self._visible(self.page.get_by_role('menu')) or await self._visible(self.page.get_by_role('dialog')):
+        if await self._visible(self.page.get_by_role('menu')) or await self._visible(self._dialogs()):
             raise await self._dom_error('unsupported_dom', 'post_menu_already_open', expected=target, include_folder=False)
-        button = await self._control_one(
-            self._target_control(card, 'caret'), check='post_menu_caret', root=card, expected=target, include_folder=False,
-        )
+        caret = self._target_control(card, 'caret')
+        with suppress(BrowserActionError):
+            await self._wait_visible(caret)
+        button = await self._control_one(caret, check='post_menu_caret', root=card, expected=target, include_folder=False)
         await self._verify_review(card, target, expected_text)
         await button.click()
         menu = self.page.get_by_role('menu')
@@ -382,15 +391,9 @@ class ControlsMixin:
             raise await self._dom_error('unsupported_dom', 'delete_tweet_toast_present', expected=target, include_folder=False)
         option = await self._post_menu(card, target, expected_text, 'Delete')
         await option.click()
-        dialog = self.page.get_by_role('dialog').filter(has=self.page.get_by_test_id('confirmationSheetConfirm'))
-        await self._wait_visible(dialog)
-        await self._control_one(dialog, check='delete_tweet_confirm_dialog', expected=target, include_folder=False)
+        dialog, confirm = await self._confirm_sheet('delete_tweet', expected=target, include_folder=False)
         if not re.search(r'Delete (?:post|Tweet)\?', await dialog.inner_text(), re.I):
             raise await self._dom_error('unsupported_dom', 'delete_tweet_confirm_prompt_mismatch', root=dialog, expected=target, include_folder=False)
-        confirm = await self._control_one(
-            dialog.get_by_test_id('confirmationSheetConfirm'),
-            check='delete_tweet_confirm_button', root=dialog, expected=target, include_folder=False,
-        )
         await self._verify_review(card, target, expected_text)
         self._before_write()
         await confirm.click()
@@ -680,15 +683,9 @@ class ControlsMixin:
             self._before_write()
             await button.click()
             if operation == 'delete':
-                dialog = self.page.get_by_role('dialog').filter(has=self.page.get_by_test_id('confirmationSheetConfirm'))
-                await self._wait_visible(dialog)
-                await self._control_one(dialog, check='delete_conversation_confirm_dialog', expected=url)
+                dialog, confirm = await self._confirm_sheet('delete_conversation', expected=url)
                 if not re.search(r'Delete conversation\?', await dialog.inner_text(), re.I):
                     raise await self._dom_error('unsupported_dom', 'delete_conversation_confirm_prompt_mismatch', root=dialog, expected=url, expected_id=resolved)
-                confirm = await self._control_one(
-                    dialog.get_by_test_id('confirmationSheetConfirm'),
-                    check='delete_conversation_confirm_button', root=dialog, expected=url,
-                )
                 await self._conversation_guard(scope, url, participants, allow_info=True)
                 self._before_write()
                 await confirm.click()

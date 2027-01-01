@@ -1,4 +1,5 @@
 """New controls against intercepted native browser DOM; no live X writes."""
+import functools
 import html
 
 import pytest
@@ -83,15 +84,49 @@ async def test_owned_post_reviews(app, action, case):
             await getattr(app.adapter, action)(*args)
 
 
+UNFOLLOWED = "document.querySelector('[data-testid$=-unfollow]').dataset.testid='123-follow'"
+
+
+def unfollow_page(prompt='alice', change=UNFOLLOWED, *, initial='unfollow', buttons=1):
+    button = f'<button data-testid="123-{initial}" onclick="document.querySelector(\'[role=dialog]\').hidden=false">Following</button>'
+    return f'''<div><div data-testid="UserName">@alice</div>{button * buttons}</div>
+      <div role="dialog" hidden>Unfollow @{prompt}?
+      <button data-testid="confirmationSheetConfirm" onclick="{change}">Unfollow</button></div>'''
+
+
+async def test_delete_waits_for_a_menu_button_that_mounts_after_the_post(app):
+    app.adapter.account = {'self_handles': ['alice']}
+    caret = '<button data-testid="caret" onclick="document.querySelector(\'[role=menu]\').hidden=false">More</button>'
+    body = owned_post('delete')
+    assert caret in body
+    app.document('/alice/status/123', body.replace(caret, '<template id="late">' + caret + '</template>'))
+    reviewed = app.adapter._reviewed_post
+
+    async def mount_after_match(*args):
+        found = await reviewed(*args)
+        await app.page.evaluate("""() => setTimeout(() => {
+          const late = document.querySelector('#late'); late.replaceWith(late.content);
+        }, 1000)""")
+        return found
+    app.adapter._reviewed_post = mount_after_match
+    assert (await app.adapter.delete_tweet(URL, 'before'))['success']
+
+
+async def test_missing_post_menu_button_is_named_in_the_error(app):
+    app.adapter.account = {'self_handles': ['alice']}
+    app.adapter._wait_visible = functools.partial(app.adapter._wait_visible, timeout_ms=200)
+    app.document('/alice/status/123', post())
+    with pytest.raises(BrowserActionError, match='unsupported_dom') as caught:
+        await app.adapter.delete_tweet(URL, 'before')
+    assert 'check=post_menu_caret' in caught.value.detail
+
+
 @pytest.mark.parametrize('case', ['success', 'already', 'wrong_dialog', 'duplicate', 'no_change'])
 async def test_unfollow_profile(app, case):
     app.adapter.action_confirmation_timeout_ms = 200
-    initial = 'follow' if case == 'already' else 'unfollow'
-    button = f'<button data-testid="123-{initial}" onclick="document.querySelector(\'[role=dialog]\').hidden=false">Following</button>'
-    change = '' if case == 'no_change' else "document.querySelector('[data-testid$=-unfollow]').dataset.testid='123-follow'"
-    app.document('/alice', f'''<div><div data-testid="UserName">@alice</div>{button * (2 if case == 'duplicate' else 1)}</div>
-      <div role="dialog" hidden>Unfollow @{'bob' if case == 'wrong_dialog' else 'alice'}?
-      <button data-testid="confirmationSheetConfirm" onclick="{change}">Unfollow</button></div>''')
+    app.document('/alice', unfollow_page(
+        'bob' if case == 'wrong_dialog' else 'alice', '' if case == 'no_change' else UNFOLLOWED,
+        initial='follow' if case == 'already' else 'unfollow', buttons=2 if case == 'duplicate' else 1))
     if case in ('success', 'already'):
         assert (await app.adapter.unfollow_profile('alice'))['success']
     else:
@@ -141,6 +176,54 @@ async def test_conversation_actions(app, operation, case):
     else:
         with pytest.raises(BrowserActionError):
             await app.adapter.manage_conversation('https://x.com/messages/10-20', operation)
+
+
+def as_alertdialog(body, wrapper):
+    """X's confirm sheet is an alertdialog; its wrapper can have no size of its own."""
+    style = ''
+    if wrapper == 'zero_size':
+        style = '<style>[role=alertdialog]{width:0;height:0}[role=alertdialog] button{position:fixed;top:20px;left:20px}</style>'
+    return style + body.replace('role="dialog"', 'role="alertdialog"').replace('[role=dialog]', '[role=alertdialog]')
+
+
+@pytest.mark.parametrize('wrapper', ['sized', 'zero_size'])
+@pytest.mark.parametrize('action', ['unfollow_profile', 'delete_tweet', 'delete_conversation'])
+async def test_alertdialog_confirm_sheets(app, action, wrapper):
+    app.adapter.account = {'self_handles': ['alice']}
+    app.adapter.action_confirmation_timeout_ms = 200
+    if action == 'unfollow_profile':
+        app.document('/alice', as_alertdialog(unfollow_page(), wrapper))
+        result = await app.adapter.unfollow_profile('alice')
+    elif action == 'delete_tweet':
+        app.document('/alice/status/123', as_alertdialog(owned_post('delete'), wrapper))
+        result = await app.adapter.delete_tweet(URL, 'before')
+    else:
+        app.document('/messages/10-20', as_alertdialog(chat_controls('delete'), wrapper))
+        result = await app.adapter.manage_conversation('https://x.com/messages/10-20', 'delete')
+    assert result['success'] and result['status'] == 'confirmed'
+
+
+@pytest.mark.parametrize('case', ['wrong_handle', 'two_sheets', 'no_dialog'])
+async def test_alertdialog_that_does_not_prove_the_unfollow_is_never_confirmed(app, case):
+    app.adapter.action_confirmation_timeout_ms = 200
+    change = "document.documentElement.dataset.confirmed='yes'"
+    body = as_alertdialog(unfollow_page('bob' if case == 'wrong_handle' else 'alice', change), 'sized')
+    if case == 'two_sheets':
+        body += '<div role="alertdialog">Unfollow @alice?<button data-testid="confirmationSheetConfirm" onclick="' + change + '">Unfollow</button></div>'
+    if case == 'no_dialog':
+        body = body.replace('role="alertdialog"', 'class="sheet"').replace('[role=alertdialog]', '.sheet')
+    app.document('/alice', body)
+    with pytest.raises(BrowserActionError):
+        await app.adapter.unfollow_profile('alice')
+    assert await app.page.locator('html').get_attribute('data-confirmed') is None
+
+
+async def test_delete_does_not_start_over_an_open_alertdialog(app):
+    app.adapter.account = {'self_handles': ['alice']}
+    app.document('/alice/status/123', owned_post('delete') + '<div role="alertdialog">Discard post?</div>')
+    with pytest.raises(BrowserActionError, match='unsupported_dom'):
+        await app.adapter.delete_tweet(URL, 'before')
+    assert not await app.page.get_by_role('menu').is_visible()
 
 
 async def test_controls_inventory_and_bookmarks(app):
