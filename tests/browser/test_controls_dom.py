@@ -224,13 +224,16 @@ async def test_alertdialog_confirm_sheets(app, action, wrapper):
     assert result['success'] and result['status'] == 'confirmed'
 
 
-@pytest.mark.parametrize('case', ['wrong_handle', 'hidden_handle', 'two_sheets', 'no_dialog'])
+@pytest.mark.parametrize('case', ['wrong_handle', 'hidden_handle', 'longer_handle', 'two_sheets', 'no_dialog'])
 async def test_alertdialog_that_does_not_prove_the_unfollow_is_never_confirmed(app, case):
     app.adapter.action_confirmation_timeout_ms = 200
     change = "document.documentElement.dataset.confirmed='yes'"
     body = as_alertdialog(unfollow_page('bob' if case in ('wrong_handle', 'hidden_handle') else 'alice', change), 'sized')
     if case == 'hidden_handle':
         body = body.replace('<h1>', '<h1><span hidden>Unfollow @alice?</span></h1><h1>')
+    if case == 'longer_handle':
+        body = body.replace('@alice?</h1>', '<span>@alice</span>2?</h1>')
+        assert '<span>@alice</span>2?' in body
     if case == 'two_sheets':
         body += '<div role="alertdialog"><h1>Unfollow @alice?</h1><button data-testid="confirmationSheetConfirm" onclick="' + change + '">Unfollow</button></div>'
     if case == 'no_dialog':

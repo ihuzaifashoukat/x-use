@@ -7,7 +7,6 @@ and request prompt ``dm-message-request-prompt`` with
 ``dm-message-request-accept-button``). They use fictional data without live X
 authentication; live validation is performed separately.
 """
-import asyncio
 import json
 import time
 
@@ -28,7 +27,7 @@ _MSG_SENT = "55555555-5555-4555-8555-555555555555"
 
 def request_spa_document(*, has_other=True, duplicate_request=False, selection="all",
                          accept_mode="promote", overlay=None, accept_disabled=False,
-                         bottom_bar=False, extra_dialog=False, draft="", back_outside=False):
+                         bottom_bar=False, extra_dialog=False, draft=""):
     """Contract fixture for shadow-DOM /i/chat with inbox, requests, optional other, and conversation panel."""
     config = json.dumps({
         "hasOther": has_other,
@@ -39,7 +38,6 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
         "acceptDisabled": accept_disabled,
         "bottomBar": bottom_bar,
         "extraDialog": extra_dialog,
-        "backOutside": back_outside,
         "sentUuid": _MSG_SENT,
         "threads": {
             "10-20": {
@@ -126,7 +124,7 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
           const root=document.createElement('section');root.dataset.testid='dm-message-requests';
           const back=document.createElement('button');back.dataset.testid='dm-message-requests-back';back.textContent='Back';
           back.onclick=()=>{folder=folder==='other'?'requests':'inbox';selection='all';selectedId=null;history.pushState(null,'',paths[folder]);render();};
-          (cfg.backOutside?panel:root).append(back);
+          root.append(back);
           if(folder==='requests'&&cfg.hasOther){
             const other=document.createElement('button');other.dataset.testid='dm-message-requests-other-button';other.textContent='Other';
             other.onclick=()=>{folder='other';selectedId=null;history.pushState(null,'',paths.other);render();};
@@ -311,89 +309,58 @@ async def test_read_request_by_numeric_id_searches_requests_and_other_folders(ap
     assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
 
 
-@pytest.mark.parametrize("back_outside", [True, False])
 @pytest.mark.parametrize("folder", ["requests", "other"])
-async def test_main_chat_opens_by_id_after_reading_a_request_folder(app, folder, back_outside):
-    app.document("/i/chat", request_spa_document(back_outside=back_outside))
+async def test_main_chat_opens_by_id_after_reading_a_request_folder(app, folder):
+    app.document("/i/chat", request_spa_document())
     await app.page.goto("https://x.com/i/chat")
     assert (await app.adapter.get_inbox(folder=folder))["count"] >= 1
     result = await app.adapter.get_conversation("10-20")
     assert result["messages"][0]["text"] == "Main inbox note"
     assert app.page.url == "https://x.com/i/chat/10-20"
-    assert len([r for r in app.requests if r[2] == "document"]) == 1
+    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat", "/i/chat"]
 
 
-BACK_CLICK = "back.onclick=()=>{folder=folder==='other'?'requests':'inbox';selection='all';selectedId=null;history.pushState(null,'',paths[folder]);render();};"
+def sticky_request_document():
+    """X keeps the selected request: Other only hides its panel, and Back shows it under the earlier chat."""
+    body = request_spa_document()
+    for old, new in (
+        ("folder='other';selectedId=null;", "folder='other';"),
+        ("if(selectedId&&cfg.threads[selectedId]){", "if(folder!=='other'&&selectedId&&cfg.threads[selectedId]){"),
+        ("selection='all';selectedId=null;history.pushState(null,'',paths[folder]);",
+         "folder='inbox';selection='all';history.pushState(null,'','/i/chat/10-20');"),
+        ("t.messages.push(msg);", "t.messages.push(msg);document.documentElement.dataset.sentTo=selectedId;"),
+    ):
+        assert body.count(old) == 1
+        body = body.replace(old, new)
+    return body
 
 
-STALE_BACK = {
-    "earlier_chat": "history.pushState(null,'','/i/chat/10-20');render();",
-    "inbox_then_earlier_chat": "history.pushState(null,'','/i/chat');render();"
-                               "setTimeout(()=>history.replaceState(null,'','/i/chat/10-20'),50);",
-}
-
-
-@pytest.mark.parametrize("landing", list(STALE_BACK))
-@pytest.mark.parametrize("reference", ["10-20", "@openreq"])
-async def test_leaving_an_open_request_never_writes_to_it_as_another_chat(app, landing, reference):
-    """X could keep the request's panel after Back, so x-use loads the inbox again instead."""
-    body = request_spa_document(back_outside=True, has_other=False)
-    assert body.count(BACK_CLICK) == 1 and body.count("t.messages.push(msg);") == 1
-    app.document("/i/chat", body.replace(BACK_CLICK, "back.onclick=()=>{folder='inbox';selection='all';" + STALE_BACK[landing] + "};")
-                 .replace("t.messages.push(msg);", "t.messages.push(msg);document.documentElement.dataset.sentTo=selectedId;"))
+@pytest.mark.parametrize("through_other", [False, True])
+async def test_message_after_leaving_a_request_goes_to_the_exact_chat(app, through_other):
+    app.document("/i/chat", sticky_request_document())
     await app.page.goto("https://x.com/i/chat")
+    await app.adapter.get_conversation("10-20")
     await app.adapter.get_inbox(folder="requests")
     assert (await app.adapter.get_conversation("10-51"))["messages"][0]["text"] == "Writable request hello"
-    assert (await app.adapter.get_inbox())["folder"] == "inbox"
+    if through_other:
+        await app.adapter.get_inbox(folder="other")
+    await app.adapter.get_inbox()
     app.adapter.recipient_validator = lambda handle: None
-    if reference == "10-20":
-        assert (await app.adapter.send_message(reference, "Exact chat only"))["conversation_id"] == "10-20"
-        assert await app.page.locator("html").get_attribute("data-sent-to") == "10-20"
-    else:
-        with pytest.raises(BrowserActionError):
-            await app.adapter.send_message(reference, "Exact chat only")
-        assert await app.clicks() == 0
+    assert (await app.adapter.send_message("10-20", "Exact chat only"))["conversation_id"] == "10-20"
+    assert await app.page.locator("html").get_attribute("data-sent-to") == "10-20"
 
 
-async def test_request_that_loads_after_back_is_never_used_as_another_chat(app):
-    body = request_spa_document(back_outside=True, has_other=False)
-    assert body.count(BACK_CLICK) == 1 and body.count("if(selectedId&&cfg.threads[selectedId]){") == 1
-    app.document("/i/chat", body.replace("if(selectedId&&cfg.threads[selectedId]){", "if(window.loaded&&selectedId&&cfg.threads[selectedId]){")
-                 .replace(BACK_CLICK, "back.onclick=()=>{folder='inbox';selection='all';window.loaded=true;"
-                                      "history.pushState(null,'','/i/chat/10-20');render();};"))
-    await app.page.goto("https://x.com/i/chat")
-    await app.adapter.get_inbox(folder="requests")
-    with pytest.raises(BrowserActionError):
-        await app.adapter.get_conversation("10-51")
-    assert app.page.url.endswith("/i/chat/requests/10-51")
-    assert (await app.adapter.get_inbox())["folder"] == "inbox"
-    assert app.page.url == "https://x.com/i/chat"
-
-
-async def test_back_without_an_open_chat_keeps_the_unlocked_page(app):
-    """Back can land on the chat that was open before Requests, with a fresh panel."""
-    body = request_spa_document(back_outside=True, has_other=False)
-    assert body.count(BACK_CLICK) == 1
-    app.document("/i/chat", body.replace(BACK_CLICK, "back.onclick=()=>{folder='inbox';selection='all';selectedId='10-20';"
-                                         "history.pushState(null,'','/i/chat/10-20');render();};"))
-    await app.page.goto("https://x.com/i/chat")
-    assert (await app.adapter.get_conversation("10-20"))["messages"][0]["text"] == "Main inbox note"
-    await app.adapter.get_inbox(folder="requests")
-    assert (await app.adapter.get_inbox())["folder"] == "inbox"
-    assert (await app.adapter.get_conversation("10-20"))["messages"][0]["text"] == "Main inbox note"
-    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
-
-
-async def test_back_that_leads_away_from_the_inbox_stops(app):
-    body = request_spa_document(back_outside=True)
-    assert body.count(BACK_CLICK) == 1
-    app.document("/i/chat", body.replace(BACK_CLICK, "back.onclick=()=>{folder=folder==='other'?'requests':'other';"
-                                         "history.pushState(null,'',paths[folder]);render();};"))
-    await app.page.goto("https://x.com/i/chat")
-    await app.adapter.get_inbox(folder="other")
-    with pytest.raises(BrowserActionError, match="unsupported_dom") as caught:
-        await asyncio.wait_for(app.adapter.get_inbox(), 20)
-    assert "check=request_folder_back_timeout" in caught.value.detail
+async def test_inbox_that_reopens_inside_requests_is_not_reported_as_the_main_inbox(app):
+    route = "/i/chat/requests/10-51"
+    body = request_spa_document(has_other=False)
+    start = "let folder='inbox', selection=cfg.selection, selectedId=null"
+    assert body.count(start) == 1
+    body = body.replace(start, "let folder='requests', selection=cfg.selection, selectedId='10-51'")
+    app.document(route, body)
+    app.document("/i/chat", body + "<script>history.replaceState(null,'','" + route + "')</script>")
+    await app.page.goto("https://x.com" + route)
+    with pytest.raises(BrowserActionError, match="conversation_mismatch"):
+        await app.adapter.get_inbox()
 
 
 async def test_send_to_unaccepted_request_raises_acceptance_required_without_typing(app):

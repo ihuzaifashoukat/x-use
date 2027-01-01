@@ -111,6 +111,34 @@ async def test_post_never_types_in_a_composer_outside_the_compose_routes(app, ro
     assert await app.page.locator("#text").inner_text() == ""
 
 
+OTHER_POST = {
+    "reply": '<article data-testid="tweet"><a href="/person/status/123"><time>Earlier</time></a></article>',
+    "quote": '<div role="link"><span>@person</span>The exact original post</div>',
+}
+
+
+def composer_with_late_post(kind):
+    return nested_post() + "<template id='late'>" + OTHER_POST[kind] + """</template><script>
+      history.replaceState({}, '', '/compose/post');
+      document.querySelector('#text').addEventListener('input',()=>{
+        const late=document.querySelector('#late');if(late)document.querySelector('#composer').append(late.content),late.remove();
+      });</script>"""
+
+
+@pytest.mark.parametrize("kind", ["reply", "quote"])
+async def test_post_is_not_sent_when_another_post_appears_while_typing(app, kind):
+    app.document("/compose/tweet", composer_with_late_post(kind))
+    with pytest.raises(BrowserActionError, match="unsupported_dom"):
+        await app.adapter.post("Reviewed standalone post")
+    assert await app.clicks() == 0
+
+
+async def test_post_with_a_link_keeps_the_preview_that_x_draws_for_it(app):
+    app.document("/compose/tweet", composer_with_late_post("quote"))
+    result = await app.adapter.post("Worth reading x.com/person/status/123")
+    assert result["success"] and await app.clicks() == 1
+
+
 @pytest.mark.parametrize("kind", ["reply", "quote"])
 async def test_post_never_types_in_a_composer_that_shows_another_post(app, kind):
     if kind == "reply":

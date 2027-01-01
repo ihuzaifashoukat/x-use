@@ -22,6 +22,7 @@ from .controls import ControlsMixin
 
 _HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 _STATUS = re.compile(r"^/(?:[A-Za-z0-9_]{1,15}|i/web)/status/([0-9]+)(?:/(?:photo|video)/[0-9]+)?/?$")
+_LINK = re.compile(r"\w\.\w")
 _COUNT = re.compile(r"(?<![0-9.,])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+(?:\.[0-9]+)?)\s*([KMB])?(?![0-9.,])", re.I)
 _LEGACY_CARD = 'article[data-testid="tweet"]'
 _MODERN_CARD = 'article:not([data-testid="tweet"]):has([data-post-avatar])'
@@ -973,9 +974,9 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             return
         raise BrowserActionError("tweet_not_found")
 
-    async def _verify_standalone(self, composer):
-        """A reply or quote composer shows the other post, so its text is not a standalone post."""
-        if await composer.locator(_CARD + ', ' + _EMBEDDED).count():
+    async def _verify_standalone(self, composer, *, previews=False):
+        """A reply or quote composer shows the other post; X also previews links and media."""
+        if await composer.locator(_CARD if previews else _CARD + ', ' + _EMBEDDED).count():
             raise BrowserActionError("unsupported_dom")
 
     async def _verify_quote_target(self, composer, author):
@@ -1024,6 +1025,8 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             await self._verify_reply_target(composer, target, reply_snapshot, reply_route)
         if quote_author is not None:
             await self._verify_quote_target(composer, quote_author)
+        if target is None and quote_author is None:
+            await self._verify_standalone(composer, previews=bool(media or _LINK.search(text)))
         if reply_route is not None and self.page.url != reply_route:
             raise BrowserActionError("tweet_not_found")
         if submission_route is not None:
