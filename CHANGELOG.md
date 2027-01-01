@@ -23,7 +23,9 @@ project follows [semantic versioning](https://semver.org/). See
   They used to check once.
 - Inbox tools can leave the Requests and Other folders when X draws the Back
   button outside the requests list. They used to fail until the page was opened
-  again.
+  again. If a request is open, x-use loads the inbox again instead of pressing
+  Back, so a message cannot go to that request by mistake. X may then ask for the
+  PIN again.
 - The browser Docker image builds with Patchright 1.66, whose Node needs
   `libatomic1`.
 
