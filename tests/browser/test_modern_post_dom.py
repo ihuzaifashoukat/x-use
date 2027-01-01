@@ -239,11 +239,12 @@ async def test_undo_repost_uses_the_menu(app):
     assert await app.page.locator('[data-engagement-action="retweet"] button').get_attribute("aria-pressed") == "false"
 
 
-async def test_reply_on_modern_card_fails_closed_without_clicking(app):
+async def test_reply_on_modern_card_without_a_composer_submits_nothing(app):
     modern(app, "/someuser/status/123", focal("123"))
     with pytest.raises(BrowserActionError, match="unsupported_dom"):
         await app.adapter.reply("https://x.com/someuser/status/123", "hello")
-    assert await app.page.locator("html").get_attribute("data-send-clicks") is None
+    # The reply button only opens the composer. Nothing was typed or sent.
+    assert await app.page.locator("html").get_attribute("data-send-clicks") == "reply"
 
 
 _PROFILE = '''<div><button aria-label="Back" data-slot="xds-button" type="button"></button>
