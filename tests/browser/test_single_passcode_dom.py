@@ -159,7 +159,9 @@ async def test_digits_go_to_the_gate_when_the_page_moves_the_focus(app):
 
 @pytest.mark.parametrize("on_digit", [
     "input.replaceWith(input.cloneNode(true));", "input.type='password';", "input.setAttribute('aria-label','Digit 1 of 6');",
-    "fail('Too many attempts. Try again later.');", "fail('Incorrect passcode');", "input.value='7';"])
+    "fail('Too many attempts. Try again later.');", "fail('Incorrect passcode');", "input.value='7';",
+    "input.disabled=true;", "input.readOnly=true;",
+    "input.insertAdjacentHTML('afterend','<input type=\"text\" inputmode=\"numeric\" maxlength=\"1\" pattern=\"[0-9]*\" aria-label=\"Digit 2 of 4\">');"])
 async def test_an_unexpected_change_after_a_digit_stops_before_the_next(app, on_digit):
     await refuse(app, "unlock_failed", on_digit=on_digit)
 
@@ -182,3 +184,36 @@ async def test_a_failed_unlock_leaves_no_digit_in_a_hidden_or_disabled_input(app
 async def test_an_inbox_that_shows_before_the_gate_route_ends_is_not_an_unlock(app):
     inbox = json.dumps(INBOX)
     await refuse(app, "unlock_failed", "1", on_submit=f"shadow.innerHTML={inbox};return;")
+
+
+OLD_GATES = {
+    "standard": '<input type="password" inputmode="numeric" autocomplete="off"><button type="button">Unlock</button>',
+    "segmented": "".join(f'<input type="text" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Digit {n} of 4">' for n in range(1, 5)),
+}
+
+
+@pytest.mark.parametrize("gate", list(OLD_GATES))
+async def test_older_gates_keep_no_digit_when_the_page_redraws_them(app, gate):
+    path = "/i/chat/pin/recovery" if gate == "segmented" else "/i/chat"
+    app.document(path, '<input id="unrelated" aria-label="Search" value="Human search"><main><div>Enter Passcode</div><div id="gate">' + OLD_GATES[gate] + """</div></main><script>
+      document.querySelector('#gate').addEventListener('input', event => {
+        const copy = event.target.cloneNode(true); copy.value = event.target.value; event.target.replaceWith(copy); });
+      </script>""")
+    await app.page.goto("https://x.com" + path)
+    with pytest.raises(BrowserActionError, match="unlock_failed"):
+        await app.adapter.unlock_messages("1234")
+    assert await app.page.locator("#gate input").evaluate_all("inputs => inputs.every(input => input.value === '')")
+    assert await app.page.locator("#unrelated").input_value() == "Human search"
+
+
+@pytest.mark.parametrize("gate", list(OLD_GATES))
+async def test_older_gates_never_give_a_digit_to_the_focused_field(app, gate):
+    path = "/i/chat/pin/recovery" if gate == "segmented" else "/i/chat"
+    app.document(path, '<input id="unrelated" aria-label="Search"><main><div>Enter Passcode</div><div id="gate">' + OLD_GATES[gate] + """</div></main><script>
+      document.querySelector('#gate').addEventListener('focusin', event => {
+        if (event.target.matches('input')) document.querySelector('#unrelated').focus(); });
+      </script>""")
+    await app.page.goto("https://x.com" + path)
+    with pytest.raises(BrowserActionError, match="unlock_failed"):
+        await app.adapter.unlock_messages("1234")
+    assert await app.page.locator("#unrelated").input_value() == ""

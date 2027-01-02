@@ -101,6 +101,14 @@ _PIN_SEGMENT = (
 _PIN_SINGLE = ", ".join(
     f'[role="group"][aria-label="Passcode"] input[type="text"][inputmode="numeric"][aria-label="Digit {index} of 4"]:not([maxlength])'
     for index in range(1, 5))
+# One step checks the input and gives it the digit, so the page cannot change it in between.
+_TYPE_DIGIT = """(node, next) => {
+  if (!node.isConnected || node.disabled || node.readOnly || node.type !== 'text' || node.value ||
+      node.getAttribute('aria-label') !== next.label || location.pathname !== '/i/chat/pin/recovery') return false;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(node, next.digit);
+  node.dispatchEvent(new InputEvent('input', {bubbles: true, composed: true, data: next.digit, inputType: 'insertText'}));
+  return true;
+}"""
 # Keyboard input and the driver's fill() go to the focused element, which the page can change.
 _SET_PIN = """(node, digit) => {
   if (!digit && !node.value) return;
@@ -2756,10 +2764,11 @@ class MessagingMixin:
             except BrowserBlocked as exc:
                 if exc.reason != "pin_required":
                     raise
-            if (len(await self._single_passcode_field()) != 1 or not await node.is_visible() or await node.input_value()
-                    or await self._visible(self.page.get_by_text(_PASSCODE_ERROR, exact=True))):
+            if (len(await self._single_passcode_field()) != 1 or not await node.is_visible()
+                    or await self._visible(self.page.locator(f"{_PIN_INPUT}, {_PIN_SEGMENT}"))
+                    or await self._visible(self.page.get_by_text(_PASSCODE_ERROR, exact=True))
+                    or not await node.evaluate(_TYPE_DIGIT, {"digit": digit, "label": f"Digit {index} of 4"})):
                 raise BrowserActionError("unlock_failed")
-            await node.evaluate(_SET_PIN, digit)
 
     @_safe_dom_errors("unlock_failed")
     async def unlock_messages(self, pin: str) -> dict[str, Any]:
@@ -2842,11 +2851,11 @@ class MessagingMixin:
                     current_fields = await self._segmented_passcode_fields()
                     if len(current_fields) != 4:
                         raise BrowserActionError("unlock_failed")
-                    await current_fields[index].fill(digit)
+                    await current_fields[index].evaluate(_SET_PIN, digit)
             elif single_input:
                 await self._type_single_passcode(pin, secrets[0])
             else:
-                await fields[0].fill(pin)
+                await fields[0].evaluate(_SET_PIN, pin)
                 buttons = self.page.get_by_role("button", name=re.compile(r"^(?:Unlock|Continue|Confirm|Next)$", re.I))
                 submit = await self._one(buttons, check="unlock_submit_button")
                 if not await submit.is_enabled():
@@ -2873,7 +2882,9 @@ class MessagingMixin:
         except Exception:
             raise BrowserActionError("unlock_failed") from None
         finally:
-            for node in secrets:
+            # The page can redraw a gate and carry the digits into new inputs.
+            remounted = await self._visible(self.page.locator(f"{_PIN_INPUT}, {_PIN_SEGMENT}, {_PIN_SINGLE}"))
+            for node in [*secrets, *remounted]:
                 try:
                     await node.evaluate(_SET_PIN, "")
                 except Exception:

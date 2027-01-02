@@ -52,15 +52,26 @@ _DRAFT_MEDIA = ('[aria-label*="attachment" i], [id$="-attachments"], video, img[
                 'img[src*="pbs.twimg.com/media/"], button[aria-label^="Remove" i]')
 # The last check runs inside the click itself, before the app can handle the event.
 _SEND_GUARD = """(button, expected) => {
-  const form = button.closest('form'), box = form && form.querySelector('textarea');
-  const state = {blocked: false};
-  addEventListener('click', event => {
-    if (location.href === expected.route && event.composedPath().includes(button) && button.closest('form') === form &&
-        form.querySelectorAll('textarea').length === 1 && box.isConnected && box.value === expected.text) return;
+  const form = button.closest('form'), box = form.querySelector('textarea'), dialog = button.closest('[role="dialog"]');
+  const inside = selector => dialog.querySelectorAll(selector).length;
+  const posts = inside('article'), media = inside(expected.media);
+  const state = {clicked: false, blocked: false, links: []};
+  const unchanged = event => location.href === expected.route && event.composedPath().includes(button) &&
+    button.form === form && box.form === form && form.querySelectorAll('textarea').length === 1 && box.isConnected &&
+    box.value === expected.text && inside('article') === posts && inside(expected.media) === media;
+  const check = event => {
+    if (!event.isTrusted) return;
+    removeEventListener('click', check, true);
+    if (unchanged(event)) {
+      state.links = [...document.querySelectorAll('a[href*="/status/"]')].map(a => a.getAttribute('href'));
+      state.clicked = true;
+      return;
+    }
     state.blocked = true;
     event.preventDefault();
     event.stopImmediatePropagation();
-  }, {capture: true, once: true});
+  };
+  addEventListener('click', check, true);
   return state;
 }"""
 _TOASTS = """nodes => nodes.filter(node => node.getClientRects().length).slice(0, 16).map(node => ({
@@ -88,11 +99,10 @@ _MODERN_CONNECTIONS = r"""limit => {
   const tabs = [...main[0].querySelectorAll('[role="tab"][aria-selected="true"]')].filter(visible);
   if (tabs.length > 1 || tabs.some(tab => new URL(tab.getAttribute('href') || '', location.href).pathname.toLowerCase() !==
     location.pathname.replace(/\/$/, '').toLowerCase())) return null;
-  const suggested = node => {
-    const box = node.closest('section, [role="region"]');
-    return !!box && /^(?:who to follow|you might like|suggested|recommended)/i.test(
-      (box.getAttribute('aria-label') || box.querySelector('h2, h3')?.textContent || '').trim());
-  };
+  const title = /^(?:who to follow|you might like|suggested|recommended)/i;
+  const headings = [...main[0].querySelectorAll('h2, h3, [role="heading"]')];
+  const suggested = node => title.test((node.closest('section, [role="region"]')?.getAttribute('aria-label') || '').trim()) ||
+    title.test((headings.filter(h => h.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING).pop()?.textContent || '').trim());
   const owned = node => [...node.querySelectorAll('button[aria-label]')].filter(button =>
     label.test(button.getAttribute('aria-label')) && visible(button) && !button.closest('article, aside') && !suggested(button));
   const rows = [], seen = new Set();
@@ -212,15 +222,20 @@ def _shown_text(text):
 
 
 def _sent_text(text):
-    """Match all of a sent text. X shortens its links and can turn a final link into a card."""
-    parts = _URL.split(_shown_text(text))
+    """Return a pattern for all of a sent text, and the site of a final link.
+
+    X shortens links but keeps their site. It can also move a final link out of
+    the text into a card, and then the card must name that site.
+    """
+    shown = _shown_text(text)
+    parts, sites = _URL.split(shown), [re.sub(r"^www\.", "", urlsplit(url).netloc.lower()) for url in _URL.findall(shown)]
     if not any(part.strip() for part in parts):
-        return None
-    link = r"\S+\.\S+"
-    if len(parts) > 1 and not parts[-1]:
-        return re.compile(link.join(re.escape(part) for part in parts[:-1]).removesuffix(r"\ ").removesuffix("\\\n")
-                          + r"(?:\s" + link + ")?")
-    return re.compile(link.join(re.escape(part) for part in parts))
+        return None, None
+    pattern = re.escape(parts[0])
+    for site, part in zip(sites, parts[1:]):
+        pattern += r"(?:https?://)?(?:www\.)?" + re.escape(site) + r"(?![\w.-]*\w)\S*" + re.escape(part)
+    final = sites[-1] if sites and not parts[-1] else None
+    return re.compile(pattern, re.I if sites else 0), final
 
 
 def tweet_from_snapshot(data):
@@ -1046,7 +1061,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
 
     async def _observe_submission(self, before, text, action, target=None, submitted_at=None):
         deadline = time.monotonic() + self.action_confirmation_timeout_ms / 1000
-        own = self._own_handles()
+        own, candidates = self._own_handles(), set()
         while time.monotonic() < deadline:
             await self.check_blocked()
             cards = {}
@@ -1059,23 +1074,27 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             links = {}
             for href in (href for toast in await self._toasts() if _SENT.search(toast["text"]) for href in toast["links"]):
                 identifier, author = status_id(href), urlsplit(urljoin("https://x.com", href)).path.split("/")[1].lower()
-                if (identifier and identifier not in before and (not own or author in own or author == "i")
+                if (identifier and identifier not in before and (not own or author in own or (author == "i" and submitted_at is None))
                         and (submitted_at is None or self._created_since(identifier, submitted_at))):
                     links[identifier] = urljoin("https://x.com", href)
+            candidates |= cards.keys() | links.keys()
+            if len(candidates) > 1:
+                break
             for found, observed in ((cards, "new_own_permalink_and_text"), (links, "submission_toast_and_new_permalink")):
-                if len(found) == 1 and len(cards | links) == 1:
-                    (identifier, url), = found.items()
+                for identifier, url in found.items():
                     return self._result(action, tweet_id=identifier, tweet_url=url, reply_to=target, observed=observed)
             await asyncio.sleep(0.25)
+        if candidates:
+            raise BrowserActionError("outcome_unknown", detail="check=submission_ambiguous")
         raise BrowserActionError("outcome_unknown")
 
     async def _confirm_by_reading(self, text, action, submitted_at, before, target_url=None):
         """Load the one page that must show the sent post, and never submit again.
 
-        A post is looked for on the account's own profile. A reply is looked for
-        below its target, because a profile does not prove what a reply answers.
+        A post is looked for on the account's own profile. A reply must be the
+        first card below its target, because that place proves what it answers.
         """
-        own, expected = self._own_handles(), _sent_text(text)
+        own, (expected, final_site) = self._own_handles(), _sent_text(text)
         if expected is None or len(own) != 1:
             raise BrowserActionError("outcome_unknown")
         handle, = own
@@ -1090,10 +1109,14 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             tweets = [tweet for data in await self._snapshots() if (tweet := tweet_from_snapshot(data))]
             order = [tweet.tweet_id for tweet in tweets]
             if target is not None:
-                tweets = tweets[order.index(target) + 1:] if target in order else []
-            found = {tweet.tweet_id: tweet for tweet in tweets
-                     if tweet.tweet_id not in before and str(tweet.user_handle).removeprefix("@").lower() == handle
-                     and expected.fullmatch(_shown_text(tweet.text_content)) and self._created_since(tweet.tweet_id, submitted_at)}
+                place_in_list = order.index(target) + 1 if target in order else len(order)
+                tweets = tweets[place_in_list:place_in_list + 1]
+            found = {}
+            for tweet in tweets:
+                if (tweet.tweet_id not in before and str(tweet.user_handle).removeprefix("@").lower() == handle
+                        and self._created_since(tweet.tweet_id, submitted_at)
+                        and await self._shows_sent_text(tweet, expected, final_site, target_url)):
+                    found[tweet.tweet_id] = tweet
             if len(found) == 1:
                 (identifier, tweet), = found.items()
                 return self._result(action, tweet_id=identifier, tweet_url=str(tweet.tweet_url), reply_to=target,
@@ -1102,6 +1125,31 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                 break
             await asyncio.sleep(0.25)
         raise BrowserActionError("outcome_unknown")
+
+    async def _shows_sent_text(self, tweet, expected, final_site, target_url):
+        card = self.page.locator(_CARD).filter(has=self.page.locator(f'a[href$="/status/{tweet.tweet_id}"]'))
+        facts = await card.evaluate_all("""cards => cards.slice(0, 1).map(card => ({
+          site: [card.innerText, ...[...card.querySelectorAll('a[aria-label], [id$="-attachments"] a')].map(a => a.getAttribute('aria-label') || a.innerText)].join(' '),
+          answers: [...card.querySelectorAll('[id$="-social"], [id$="-reply"]')].map(node => node.innerText).join(' ')}))""")
+        if not facts:
+            return False
+        answered = {name.lower() for name in re.findall(r"@([A-Za-z0-9_]{1,15})", facts[0]["answers"])}
+        if target_url and answered and urlsplit(target_url).path.split("/")[1].lower() not in answered:
+            return False
+        shown = _shown_text(tweet.text_content)
+        if expected.fullmatch(shown):
+            return True
+        # Without its final link the text must still match, and the card must name the site.
+        return bool(final_site and re.search(r"(?<![\w.-])" + re.escape(final_site) + r"(?![\w-])", facts[0]["site"], re.I)
+                    and expected.fullmatch(shown + " " + final_site))
+
+    async def _verify_signed_in(self):
+        """Stop before typing when X shows another account. A narrow page shows no handle to check."""
+        own = self._own_handles()
+        menus = self.page.locator('[data-testid="SideNav_AccountSwitcher_Button"]:visible:not(article *), button[aria-label="Account menu"]:visible:not(article *)')
+        shown = {name.lower() for text in await menus.all_inner_texts() for name in re.findall(r"@([A-Za-z0-9_]{1,15})\b", text)}
+        if own and shown and not shown & own:
+            raise BrowserActionError("ownership_unverified")
 
     async def _submission_baseline(self):
         identifiers = {status_id(data.get("status_url")) for data in await self._snapshots()}
@@ -1197,6 +1245,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
     async def _submit_prepared(self, text, composer, action, *, media=None, target=None, reply_snapshot=None, reply_route=None, submission_route=None, quote_author=None):
         if submission_route is not None and self.page.url != submission_route:
             raise BrowserActionError("unsupported_dom")
+        await self._verify_signed_in()
         if not await composer.get_by_test_id("tweetTextarea_0").count():
             return await self._submit_modern(text, composer, action, media=media, target=target, reply_snapshot=reply_snapshot,
                                              route=reply_route or submission_route, quote_author=quote_author)
@@ -1241,7 +1290,8 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                     or self.page.url != submission_route):
                 raise BrowserActionError("unsupported_dom")
         self._before_write()
-        await self._click_once(button)
+        record = await self._click_once(button)
+        before |= {status_id(href) for href in (record or {}).get("links", [])}
         return await self._observe_submission(before, text, action, target)
 
     async def _verify_modern_reply(self, composer, target):
@@ -1273,8 +1323,11 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                 await self._verify_modern_reply(composer, target)
             else:
                 await self._verify_standalone(composer, written)
-            if (await textbox.input_value() != written if written is not None else
-                    (await textbox.input_value()).strip() or await self._any_visible(form.locator(_DRAFT_MEDIA))):
+            value = await textbox.input_value()
+            if value != written if written is not None else value.strip():
+                raise BrowserActionError("unsupported_dom" if written is not None else "composer_not_empty")
+            # X previews a link in the text, and that preview can hold pictures.
+            if not (written and _URL.search(written)) and await self._any_visible(form.locator(_DRAFT_MEDIA)):
                 raise BrowserActionError("unsupported_dom" if written is not None else "composer_not_empty")
         await verify()
         await self._wait_live(textbox)
@@ -1289,20 +1342,19 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         before = await self._submission_baseline()
         await verify(text)
         self._before_write()
-        guard = await button.evaluate_handle(_SEND_GUARD, {"route": route, "text": text})
         submitted_at = datetime.now(timezone.utc)
-        await self._click_once(button)
-        try:
-            blocked = await guard.evaluate("state => state.blocked")
-        except Exception:
-            blocked = False
-        if blocked:
+        record = await self._click_once(button, _SEND_GUARD, {"route": route, "text": text, "media": _DRAFT_MEDIA})
+        if record is None:
+            raise BrowserActionError("outcome_unknown")
+        if record["blocked"]:
             raise BrowserActionError(mismatch)
+        before |= {status_id(href) for href in record["links"]}
         target_url = urljoin("https://x.com", reply_snapshot["status_url"]) if target is not None else None
         try:
             return await self._observe_submission(before, text, action, target, submitted_at)
-        except BrowserActionError:
-            pass
+        except BrowserActionError as unknown:
+            if unknown.detail:
+                raise
         try:
             return await self._confirm_by_reading(text, action, submitted_at, before, target_url)
         except BrowserBlocked:

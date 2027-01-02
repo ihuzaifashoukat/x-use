@@ -20,6 +20,16 @@ from .messaging import (
 
 logger = logging.getLogger(__name__)
 
+_RECORD_CLICK = """node => {
+  const state = {clicked: false, links: []};
+  node.addEventListener('click', () => {
+    if (state.clicked) return;
+    state.clicked = true;
+    state.links = [...document.querySelectorAll('a[href*="/status/"]')].map(a => a.getAttribute('href'));
+  }, true);
+  return state;
+}"""
+
 
 class ControlsMixin:
     async def _control_one(self, locator, reason='unsupported_dom', *, check='control_one',
@@ -53,12 +63,27 @@ class ControlsMixin:
         return reviewed.locator(confirm)
 
     @staticmethod
-    async def _click_once(control):
-        """Click a final control. A driver error does not say if X got the click, so the caller must observe the result."""
+    async def _click_once(control, script=_RECORD_CLICK, expected=None):
+        """Click a final control once and return what the page recorded at that moment.
+
+        A driver error does not say if X got the click. Only a recorded click lets
+        the caller look for its result; without one the error stands.
+        """
+        handle = await control.evaluate_handle(script, expected)
+        failure = None
         try:
             await control.click()
         except Exception as error:
-            logger.warning('The click ended with %s; checking the result on the page.', type(error).__name__)
+            failure = error
+        try:
+            record = await asyncio.wait_for(handle.evaluate('state => state'), 15)
+        except Exception:
+            record = None
+        if failure is not None:
+            if record is None or not (record['clicked'] or record.get('blocked')):
+                raise failure
+            logger.warning('The click ended with %s, but the page got it.', type(failure).__name__)
+        return record
 
     async def _control_observe(self, predicate, *, on_timeout=None):
         deadline = asyncio.get_running_loop().time() + self.action_confirmation_timeout_ms / 1000

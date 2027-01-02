@@ -103,10 +103,11 @@ async def test_a_profile_post_with_other_text_never_confirms(app, text, shown):
 
 @pytest.mark.parametrize("text,shown", [
     ("Read https://example.org/a/long/path now", "Read example.org/a/long… now"),
-    ("Read https://example.org/a", "Read example.org/a"), ("Read https://example.org/a", "Read")])
+    ("Read https://www.example.org/a", "Read example.org/a"), ("Read https://example.org/a", "Read")])
 async def test_a_profile_post_confirms_when_only_its_link_is_shortened(app, text, shown):
     modern(app, "/compose/tweet", composer())
-    made = served(app, "/fixture", lambda identifier: focal(identifier, "fixture", shown))
+    site = '<a href="https://t.co/x" aria-label="example.org Example page">From example.org</a>' if shown == "Read" else ""
+    made = served(app, "/fixture", lambda identifier: focal(identifier, "fixture", shown, embedded=site))
     assert [(await app.adapter.post(text))["evidence"]["tweet_id"]] == made
 
 
@@ -215,3 +216,101 @@ async def test_connections_read_a_list_of_pending_requests(app):
     modern(app, "/fixture/following", "<div>" + row("alice", label="Pending") + row("bob", label="Pending") + "</div>")
     result = await app.adapter.get_profile_connections("fixture", "following")
     assert [item["handle"] for item in result["connections"]] == ["alice", "bob"]
+
+
+OLD_TOAST = '<div data-testid="toast">Your post was sent. <a href="/fixture/status/{}">View</a></div>'
+
+
+@pytest.mark.parametrize("modern_layout", [True, False])
+async def test_a_click_that_x_never_got_is_not_confirmed_by_a_late_message(app, modern_layout):
+    late = "send.style.pointerEvents='none';setTimeout(()=>document.body.insertAdjacentHTML('beforeend',`" + OLD_TOAST.format("NEW_ID") + "`.replace('NEW_ID',newId())),500);"
+    if modern_layout:
+        modern(app, "/compose/tweet", composer() + hook("box.addEventListener('input',()=>{" + late + "})"))
+    else:
+        app.document("/compose/tweet", '''<div role="dialog"><div data-testid="tweetTextarea_0" role="textbox" contenteditable="true"></div>
+          <button data-testid="tweetButton" id="send">Post</button></div><script>
+          const send=document.querySelector('#send'), newId=()=>String((BigInt(Date.now())-1288834974657n)<<22n);
+          send.addEventListener('click',()=>{document.documentElement.dataset.sendClicks='1'});
+          document.querySelector('[contenteditable]').addEventListener('input',()=>{''' + late + "});</script>")
+    app.adapter.action_confirmation_timeout_ms = 2500
+    await unknown(app)
+    assert await app.clicks() == 0
+
+
+async def test_a_message_that_appears_as_the_mouse_goes_down_is_not_evidence(app):
+    modern(app, "/compose/tweet", composer() + hook(
+        "send.onpointerdown=()=>document.body.insertAdjacentHTML('beforeend',`" + toast() + "`.replaceAll('NEW_ID',newId()))"))
+    await unknown(app)
+
+
+async def test_two_receipts_stay_ambiguous_after_one_disappears(app):
+    both = toast("FIRST") + toast("SECOND")
+    modern(app, "/compose/tweet", composer() + hook(
+        "send.addEventListener('click',()=>{document.body.insertAdjacentHTML('beforeend',`" + both +
+        "`.replaceAll('FIRST',newId()).replaceAll('SECOND',newId(1)));setTimeout(()=>document.querySelector('section').remove(),350)})"))
+    app.adapter.action_confirmation_timeout_ms = 1500
+    await unknown(app)
+
+
+@pytest.mark.parametrize("menu", ["nav button:not([hidden])", "#legacy"])
+async def test_another_signed_in_account_is_refused_before_typing(app, menu):
+    extra = '<button id="legacy" data-testid="SideNav_AccountSwitcher_Button">Me</button>'
+    modern(app, "/compose/tweet", composer(toast=toast()) + extra +
+           f"<script>document.querySelector('{menu}').innerText='Other @other'</script>")
+    with pytest.raises(BrowserActionError, match="ownership_unverified"):
+        await app.adapter.post("Reviewed")
+    assert await app.clicks() == 0 and await sent(app) is None
+
+
+async def test_a_receipt_without_the_author_is_checked_on_the_profile(app):
+    modern(app, "/compose/tweet", composer(toast=toast().replace("/fixture/status", "/i/web/status")))
+    served(app, "/fixture", lambda identifier: focal(identifier, "fixture", "Something else"))
+    await unknown(app)
+
+
+@pytest.mark.parametrize("change", [
+    "box.closest('[role=dialog]').querySelector('form').insertAdjacentHTML('beforeend',`" + focal("999", "other", "Other") + "`)",
+    "box.closest('form').insertAdjacentHTML('beforeend','<div aria-label=\"Attachments\">photo</div>')",
+    "document.body.insertAdjacentHTML('beforeend','<form id=\"elsewhere\"></form>');send.setAttribute('form','elsewhere')"])
+@pytest.mark.parametrize("when", ["send.onpointerdown=()=>{%s}", "box.addEventListener('input',()=>{%s},{once:true})"])
+async def test_content_added_after_the_first_check_sends_nothing(app, change, when):
+    reply_page(app, composer("Reply", route=REPLY_ROUTE, toast=toast()) + hook(when % change))
+    with pytest.raises(BrowserActionError, match="tweet_not_found|unsupported_dom"):
+        await app.adapter.reply(URL, "Reviewed")
+    assert await app.clicks() == 0
+
+
+async def test_a_scripted_click_elsewhere_does_not_use_up_the_last_check(app):
+    reply_page(app, composer("Reply", route=REPLY_ROUTE, toast=toast()) + hook(
+        "send.onpointerdown=()=>{document.body.click();history.replaceState({},'','/compose/post?in_reply_to=999')}"))
+    with pytest.raises(BrowserActionError, match="tweet_not_found"):
+        await app.adapter.reply(URL, "Reviewed")
+    assert await app.clicks() == 0
+
+
+@pytest.mark.parametrize("shown", ["Read other.net/a", "Read"])
+async def test_another_or_unproven_final_link_never_confirms(app, shown):
+    modern(app, "/compose/tweet", composer())
+    served(app, "/fixture", lambda identifier: focal(identifier, "fixture", shown))
+    await unknown(app, "Read https://example.org/a")
+
+
+@pytest.mark.parametrize("between,social", [(True, ""), (False, "Replying to @someoneelse")])
+async def test_a_reply_to_another_post_below_the_target_never_confirms(app, between, social):
+    path, loads = "/someuser/status/123", []
+    reply_page(app, composer("Reply", route=REPLY_ROUTE))
+    page = app.documents[path]
+
+    def document():
+        loads.append(new_id())
+        below = (card("456", "other", "Another reply") if between else "") + card(loads[-1], "fixture", "Reviewed", social=social)
+        return page if len(loads) == 1 else page.replace("</main>", below + "</main>", 1)
+    app.documents[path] = document
+    with pytest.raises(BrowserActionError, match="outcome_unknown"):
+        await app.adapter.reply(URL, "Reviewed")
+
+
+async def test_connections_leave_out_suggestions_under_a_plain_heading(app):
+    modern(app, "/fixture/followers", "<div>" + row("alice") + "</div><div><h2>Who to follow</h2>" + row("bob", label="Follow") + "</div>")
+    result = await app.adapter.get_profile_connections("fixture", "followers")
+    assert [item["handle"] for item in result["connections"]] == ["alice"]

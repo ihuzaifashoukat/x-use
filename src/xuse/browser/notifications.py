@@ -55,6 +55,7 @@ _WINDOW = r"""(root, args) => {
     }
     return true;
   };
+  const suggested = /^(?:who to follow|you might like|suggested|recommended)/i;
   const cards=[...root.querySelectorAll(selector)];
   const rows=[];
   let scanned=0;
@@ -65,6 +66,7 @@ _WINDOW = r"""(root, args) => {
     if ([...card.querySelectorAll('[data-testid="promotedIndicator"],[data-testid="ad"],[data-testid="promotedTweet"],[id$="-promoted"]')].some(own)) continue;
     const post=modern ? card.getAttribute('role')==='none' || [...card.querySelectorAll('[id$="-author"],[id$="-time"]')].some(own)
       : card.getAttribute('data-testid')==='tweet';
+    if (modern && suggested.test(card.closest('section,[role="region"]')?.getAttribute('aria-label') || '')) continue;
     if (modern && !post && ![...card.querySelectorAll('svg[data-icon]')].some(node=>own(node) && !node.closest('a,button,'+written))) continue;
     const links=[...card.querySelectorAll('a[href]')].filter(own).slice(0,40);
     const legacyAvatars=[...card.querySelectorAll('[data-testid^="UserAvatar-Container-"]')].filter(own).slice(0,20);
@@ -80,7 +82,7 @@ _WINDOW = r"""(root, args) => {
       return {href:href || null,avatar_handle:handleOf(avatar),
         name:names.length===1 ? names[0] : null};
     });
-    const times=[...card.querySelectorAll('time[datetime]')].filter(own).slice(0,2);
+    const times=[...card.querySelectorAll('time[datetime]')].filter(node=>own(node) && !node.closest(written)).slice(0,2);
     const textNodes=[...card.querySelectorAll('[data-testid="tweetText"],[id$="-text"],div[dir="auto"][lang]')].filter(own);
     const texts=textNodes.filter(node=>!textNodes.some(other=>other!==node && other.contains(node))).slice(0,2);
     const media=[...card.querySelectorAll('[data-testid="tweetPhoto"] img,a[href*="/photo/"] img')].filter(own).slice(0,4)
@@ -95,18 +97,18 @@ _WINDOW = r"""(root, args) => {
     const actionCopies=kind==='notification' ? [...new Set([...card.querySelectorAll('span')]
       .filter(node=>own(node) && !node.children.length && !node.closest('a,time,'+written))
       .map(node=>node.innerText.trim()).filter(text=>phrases.has(text)))] : [];
-    // Without a time element, the card's own time link names the post. It must agree with the avatar.
-    const plain=links.filter(a=>!a.closest(written) && /^\/[A-Za-z0-9_]{1,15}\/status\/[0-9]+\/?$/.test(a.getAttribute('href')));
-    const stamped=plain.filter(a=>a.id.endsWith('-time'));
-    const named=[...new Set((stamped.length ? stamped : plain).map(a=>a.getAttribute('href')))];
+    // Without a time element, only the card's own time link names the post. It must agree with the avatar.
+    const stamped=links.filter(a=>!a.closest(written) && a.id.endsWith('-time') &&
+      /^\/[A-Za-z0-9_]{1,15}\/status\/[0-9]+\/?$/.test(a.getAttribute('href')));
+    const named=[...new Set(stamped.map(a=>a.getAttribute('href')))];
     const owner=named.length===1 ? named[0].split('/')[1].toLowerCase() : null;
     const primary=!post ? null : times.length===1 ? times[0].closest('a[href*="/status/"]')?.getAttribute('href')
       : (!times.length && avatars.some(avatar=>handleOf(avatar).toLowerCase()===owner) ? named[0] : null);
     // The current web app shows relative text such as 2h, or a date such as Dec 4, in a bare leaf element.
-    const stamps=[...new Set([...card.querySelectorAll('span,a,div')]
-      .filter(node=>own(node) && !node.children.length && !node.closest(written))
+    const stamps=[...new Set((post ? stamped : [...card.querySelectorAll('span,div')])
+      .filter(node=>own(node) && !node.children.length && (post || !node.closest('a,button,'+written)))
       .map(node=>node.innerText.trim()).filter(text=>/^(?:\d{1,2}[smhdw]|[A-Z][a-z]{2} \d{1,2}(?:, \d{4})?)$/.test(text)))];
-    const postLinks=kind==='post' ? (primary ? [primary] : []) : [...new Set(links.map(a=>a.getAttribute('href')).filter(h=>h?.includes('/status/')))].slice(0,10);
+    const postLinks=kind==='post' ? (primary ? [primary] : []) : [...new Set(links.filter(a=>!a.closest(written)).map(a=>a.getAttribute('href')).filter(h=>h?.includes('/status/')))].slice(0,10);
     rows.push({row_kind:kind,text:card.innerText.trim().slice(0,12000),actors,
       action_copy:actionCopies.length===1 ? actionCopies[0] : null,
       created_at:times.length===1 ? times[0].getAttribute('datetime') : null,

@@ -215,3 +215,22 @@ async def test_articles_that_are_not_events_or_posts_are_skipped(app):
         event("icon-person-fill", ["alice"], "followed you"), suggestion, "<article>Promoted</article>"])
     result = await app.adapter.get_notifications()
     assert result["count"] == 1 and [a["handle"] for a in result["notifications"][0]["actors"]] == ["alice"]
+
+
+@pytest.mark.parametrize("hide", [lambda row: row.replace('-time">', '-time" hidden>'), lambda row: row.replace('-time">', '-clock">')])
+async def test_a_post_without_its_own_time_link_has_no_id(app, hide):
+    earlier = str(int(snowflake(SOON)) - (1000 << 22))
+    row = await only_row(app, hide(card("erin", snowflake(SOON), "Actual text", before=f'<a href="/erin/status/{earlier}">Earlier</a>')))
+    assert [post["post_id"] for post in row["related_posts"]] == [None] and row["created_at"] is None
+
+
+async def test_links_and_times_inside_a_preview_are_not_event_facts(app):
+    preview = ('<div dir="auto" lang="en">See <a href="/mallory/status/555">this</a> '
+               '<time datetime="2026-01-01T00:00:00Z">Jan 1</time></div>')
+    row = await only_row(app, event("icon-heart-fill", ["alice"], "liked your post", extra=preview))
+    assert all(post["post_id"] is None for post in row["related_posts"]) and row["created_at"] is None
+
+
+async def test_a_persons_name_is_not_the_date(app):
+    row = await only_row(app, event("icon-heart-fill", ["alice"], "liked your post", when="Yesterday").replace("<span>Alice</span>", "<span>Dec 1</span>"))
+    assert row["timestamp_text"] is None and row["actors"][0]["name"] == "Dec 1"
