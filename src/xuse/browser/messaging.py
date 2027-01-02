@@ -1372,22 +1372,13 @@ class MessagingMixin:
         await self._wait_inbox_condition(dismissed, check="request_info_dismiss_timeout")
 
     async def _prepare_inbox_view(self, folder: str, inbox_filter: str) -> tuple[Any, str, str | None, str]:
+        """Open a folder. Leaving a request loads X again, so its panel cannot pass for another chat."""
         await self._open_inbox()
         desired_path = _FOLDER_PATHS[folder]
-        while self._request_folder() is not None and self._request_folder() != folder:
-            if folder == "other" and self._request_folder() == "requests":
-                break
-            previous = self._request_folder()
-            await self._dismiss_request_info()
-            root = await self._one(self.page.locator(_REQUEST_ROOT), check="prepare_inbox_request_root", expected=desired_path)
-            await (await self._one(
-                root.locator('[data-testid="dm-message-requests-back"]'),
-                check="prepare_inbox_request_back", root=root, expected=desired_path,
-            )).click()
-            expected_back = _FOLDER_PATHS["requests"] if previous == "other" else _FOLDER_PATHS["inbox"]
-            async def moved():
-                return self._inbox_path() == expected_back
-            await self._wait_inbox_condition(moved, check="request_folder_back_timeout", expected=expected_back)
+        opens_other = folder == "other" and self._inbox_path() == _FOLDER_PATHS["requests"]
+        if self._request_folder() not in (None, folder) and not opens_other:
+            await self.navigate("https://x.com/i/chat")
+            await self._wait_messaging_view()
         if folder != "inbox":
             if self._request_folder() is None:
                 if not await self._native_inbox_menu("requests"):
@@ -1424,6 +1415,8 @@ class MessagingMixin:
                 raise await self._dom_error("conversation_mismatch", "verify_inbox_request_folder_mismatch", expected=_safe_url(route), expected_folder=folder)
             root = await self._one(self.page.locator(_REQUEST_ROOT), check="verify_inbox_request_root", expected=_safe_url(route))
             await self._one(root.locator(_REQUEST_SCROLLER), check="verify_inbox_request_scroller", root=root, expected=_safe_url(route))
+        elif self._request_folder() is not None:
+            raise await self._dom_error("conversation_mismatch", "verify_inbox_still_in_requests", expected=_safe_url(route), expected_folder=folder)
         elif native_filter is not None:
             trigger = await self._one(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]'), check="verify_inbox_dropdown_trigger", expected=_safe_url(route))
             expected_label = "Unread" if native_filter == "unread" else "All"
@@ -1727,22 +1720,12 @@ class MessagingMixin:
 
     async def _can_enter_native_folder(self, folder: str) -> bool:
         current_folder = self._request_folder() or "inbox"
+        if current_folder == "inbox":
+            return bool(await self._visible(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]')))
         if folder == "other":
-            if current_folder == "inbox":
-                return bool(await self._visible(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]')))
             roots = await self._visible(self.page.locator(_REQUEST_ROOT))
             return len(roots) == 1 and bool(await self._visible(roots[0].locator('[data-testid="dm-message-requests-other-button"]')))
-        if folder == "requests":
-            if current_folder == "inbox":
-                return bool(await self._visible(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]')))
-            if current_folder == "other":
-                roots = await self._visible(self.page.locator(_REQUEST_ROOT))
-                return len(roots) == 1 and bool(await self._visible(roots[0].locator('[data-testid="dm-message-requests-back"]')))
-            return True
-        if current_folder != "inbox":
-            roots = await self._visible(self.page.locator(_REQUEST_ROOT))
-            return len(roots) == 1 and bool(await self._visible(roots[0].locator('[data-testid="dm-message-requests-back"]')))
-        return bool(await self._visible(self.page.locator('[data-testid="dm-inbox-dropdown-trigger"]')))
+        return True
 
     async def _find_numeric_conversation_in_other_folders(
         self,
@@ -1750,7 +1733,7 @@ class MessagingMixin:
         conversation_id: str,
         initial_observed: list[str],
     ) -> tuple[str | None, list[tuple[str, Any]], list[tuple[str, list[str]]], bool]:
-        """Search remaining native folders without reloading /i/chat.
+        """Search the remaining folders; only leaving a request folder reloads /i/chat.
 
         When the main inbox is filtered to Unread, explicitly switch via the
         verified native dropdown to All before scanning request folders so read
@@ -1771,7 +1754,7 @@ class MessagingMixin:
         elif current_folder == "requests":
             candidates.extend(["other", "inbox"])
         else:
-            candidates.extend(["requests", "inbox"])
+            candidates.extend(["inbox", "requests"])
 
         for folder in candidates:
             if not await self._can_enter_native_folder(folder):

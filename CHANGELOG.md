@@ -42,6 +42,21 @@ project follows [semantic versioning](https://semver.org/). See
   alt text for the actor, and the liked post preview. A reply or mention
   is a feed card. Its creation time comes from the post ID. An event row
   has only a date such as `Dec 5`, so its `created_at` stays `null`.
+- `post_tweet` no longer stops with `unsupported_dom` when X moves the page from
+  `/compose/tweet` to `/compose/post` while it loads. This also affected threads
+  that start with a new post. x-use checks the address after the composer opens.
+  It also stops if the composer shows another post, before it types and before it
+  sends. A preview of a post that the text links to is fine.
+- `unfollow_profile`, `delete_tweet` and deleting a conversation recognise X's
+  confirmation box when X marks it as an `alertdialog`.
+- `delete_tweet` and `edit_tweet` wait up to 10 seconds for a post's "…" button.
+  They used to check once.
+- Inbox tools can leave the Requests and Other folders. They used to look for
+  X's Back button in the wrong part of the page and fail until the page was
+  opened again. They now load the inbox again to change folders, instead of
+  pressing Back. X may then ask for the PIN.
+- The browser Docker image builds with Patchright 1.66, whose Node needs
+  `libatomic1`.
 
 ## [3.4.0] - 2026-12-22
 
