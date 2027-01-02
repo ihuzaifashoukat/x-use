@@ -96,9 +96,10 @@ async def test_observed_native_unread_selection_is_used_without_opening_chat(app
 
 
 @pytest.mark.parametrize("folder", ["requests", "other"])
-async def test_selected_request_sidebar_is_classified_and_left_natively(app, folder):
+async def test_selected_request_sidebar_is_classified_and_left_with_a_fresh_inbox(app, folder):
     route = "/i/chat/requests/" + ("other/" if folder == "other" else "") + "10-50"
     app.document(route, inbox_document(folder=folder))
+    app.document("/i/chat", inbox_document())
     await app.page.goto("https://x.com" + route)
     result = await app.adapter.get_inbox(folder=folder)
     assert result["count"] == 1 and result["folder"] == folder
@@ -109,7 +110,7 @@ async def test_selected_request_sidebar_is_classified_and_left_natively(app, fol
     assert found["count"] == 1
     main = await app.adapter.get_inbox(folder="inbox")
     assert main["count"] == 3 and main["folder"] == "inbox"
-    assert len([r for r in app.requests if r[2] == "document"]) == 1
+    assert [r[1] for r in app.requests if r[2] == "document"] == [route, "/i/chat"]
     assert await app.page.locator("html").get_attribute("data-row-clicks") == "0"
 
 
@@ -132,4 +133,4 @@ async def test_other_filter_returns_partial_unknown_instead_of_fabricating_read_
     assert other["partial"] and other["coverage"] == "visible_only"
     requests = await app.adapter.get_inbox(folder="requests")
     assert requests["count"] == 1
-    assert len([r for r in app.requests if r[2] == "document"]) == 1
+    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat", "/i/chat"]

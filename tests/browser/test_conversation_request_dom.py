@@ -66,6 +66,8 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
       const cfg=CONFIG;
       const shadow=document.querySelector('#chat-host').attachShadow({mode:'open'});
       let folder='inbox', selection=cfg.selection, selectedId=null, sentCounter=0;
+      const accepted=JSON.parse(sessionStorage.getItem('accepted')||'[]');
+      for(const id of accepted) Object.assign(cfg.threads[id],{pending:false,folder:'inbox'});
       const paths={inbox:'/i/chat',requests:'/i/chat/requests',other:'/i/chat/requests/other'};
       const routeFor=id=>{
         const t=cfg.threads[id];
@@ -180,6 +182,7 @@ def request_spa_document(*, has_other=True, duplicate_request=False, selection="
               t.pending=false;
               if(cfg.acceptMode==='stay_writable'){render();return;}
               t.folder='inbox';
+              sessionStorage.setItem('accepted',JSON.stringify([...accepted,selectedId]));
               folder='inbox';
               if(cfg.acceptMode==='main_inbox'){
                 selectedId=null;
@@ -309,6 +312,60 @@ async def test_read_request_by_numeric_id_searches_requests_and_other_folders(ap
     assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
 
 
+@pytest.mark.parametrize("folder", ["requests", "other"])
+async def test_main_chat_opens_by_id_after_reading_a_request_folder(app, folder):
+    app.document("/i/chat", request_spa_document())
+    await app.page.goto("https://x.com/i/chat")
+    assert (await app.adapter.get_inbox(folder=folder))["count"] >= 1
+    result = await app.adapter.get_conversation("10-20")
+    assert result["messages"][0]["text"] == "Main inbox note"
+    assert app.page.url == "https://x.com/i/chat/10-20"
+    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat", "/i/chat"]
+
+
+def sticky_request_document():
+    """X keeps the selected request: Other only hides its panel, and Back shows it under the earlier chat."""
+    body = request_spa_document()
+    for old, new in (
+        ("folder='other';selectedId=null;", "folder='other';"),
+        ("if(selectedId&&cfg.threads[selectedId]){", "if(folder!=='other'&&selectedId&&cfg.threads[selectedId]){"),
+        ("selection='all';selectedId=null;history.pushState(null,'',paths[folder]);",
+         "folder='inbox';selection='all';history.pushState(null,'','/i/chat/10-20');"),
+        ("t.messages.push(msg);", "t.messages.push(msg);document.documentElement.dataset.sentTo=selectedId;"),
+    ):
+        assert body.count(old) == 1
+        body = body.replace(old, new)
+    return body
+
+
+@pytest.mark.parametrize("through_other", [False, True])
+async def test_message_after_leaving_a_request_goes_to_the_exact_chat(app, through_other):
+    app.document("/i/chat", sticky_request_document())
+    await app.page.goto("https://x.com/i/chat")
+    await app.adapter.get_conversation("10-20")
+    await app.adapter.get_inbox(folder="requests")
+    assert (await app.adapter.get_conversation("10-51"))["messages"][0]["text"] == "Writable request hello"
+    if through_other:
+        await app.adapter.get_inbox(folder="other")
+    await app.adapter.get_inbox()
+    app.adapter.recipient_validator = lambda handle: None
+    assert (await app.adapter.send_message("10-20", "Exact chat only"))["conversation_id"] == "10-20"
+    assert await app.page.locator("html").get_attribute("data-sent-to") == "10-20"
+
+
+async def test_inbox_that_reopens_inside_requests_is_not_reported_as_the_main_inbox(app):
+    route = "/i/chat/requests/10-51"
+    body = request_spa_document(has_other=False)
+    start = "let folder='inbox', selection=cfg.selection, selectedId=null"
+    assert body.count(start) == 1
+    body = body.replace(start, "let folder='requests', selection=cfg.selection, selectedId='10-51'")
+    app.document(route, body)
+    app.document("/i/chat", body + "<script>history.replaceState(null,'','" + route + "')</script>")
+    await app.page.goto("https://x.com" + route)
+    with pytest.raises(BrowserActionError, match="conversation_mismatch"):
+        await app.adapter.get_inbox()
+
+
 async def test_send_to_unaccepted_request_raises_acceptance_required_without_typing(app):
     app.document("/i/chat", request_spa_document())
     await app.page.goto("https://x.com/i/chat")
@@ -354,7 +411,7 @@ async def test_accept_request_moves_chat_to_main_inbox_and_allows_send_by_id(app
     assert sent["url"] == "https://x.com/i/chat/10-50"
     assert sent["message_id"] == _MSG_SENT
     assert await app.clicks() == 1
-    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"]
+    assert [r[1] for r in app.requests if r[2] == "document"] == ["/i/chat"] * 3
 
 
 @pytest.mark.parametrize("has_other,expected_folders,expected_observed", [

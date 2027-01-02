@@ -29,7 +29,10 @@ ENTRYPOINT ["x-use", "mcp"]
 FROM base AS browser
 USER root
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
-RUN python -m patchright install --with-deps chromium \
+# Patchright's own Node needs libatomic1, which the slim image leaves out.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && python -m patchright install --with-deps chromium \
     && chmod -R a+rX /opt/playwright \
     && rm -rf /var/lib/apt/lists/*
 USER xuse
