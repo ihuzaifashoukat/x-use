@@ -86,16 +86,19 @@ async def test_virtualized_scroll_deduplicates_and_preserves_late_dom_order(app,
     replacement = post("199", "bob", "Late ancestor") + post("200") + post("201", "carol")
     next_page = post("201", "carol") + post("202", "dave")
     script = f'''const pages = {json.dumps([replacement, next_page])};
-    window.rendered = 0;
+    const state = document.documentElement.dataset;
+    state.rendered = '0';
     window.addEventListener('wheel', () => setTimeout(() => {{
-      if (window.rendered < pages.length) document.querySelector('#timeline').innerHTML = pages[window.rendered++];
+      const page = pages[+state.rendered];
+      if (page) document.querySelector('#timeline').innerHTML = page;
+      if (page) state.rendered = String(+state.rendered + 1);
     }}, 80));'''
     scrolls = 0
 
     async def rendered(_seconds):
         nonlocal scrolls
         scrolls += 1
-        await app.page.wait_for_function("count => window.rendered >= count", arg=scrolls)
+        await app.page.wait_for_function("count => +document.documentElement.dataset.rendered >= count", arg=scrolls)
 
     monkeypatch.setattr("xuse.browser.threads.asyncio", SimpleNamespace(sleep=rendered))
     app.document("/alice/status/200", document(post("200"), script))
