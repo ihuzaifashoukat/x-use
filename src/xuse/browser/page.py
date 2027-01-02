@@ -9,6 +9,7 @@ import json
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -47,32 +48,65 @@ _MODERN_CONTROLS = {
 _MODERN_MENU_ITEMS = {"retweetConfirm": "Repost", "unretweetConfirm": "Undo repost"}
 # The new app's composer is a dialog with one plain textarea and an exact Post or Reply button.
 _MODERN_COMPOSER = '[role="dialog"]:visible:has(form textarea)'
+_DRAFT_MEDIA = ('[aria-label*="attachment" i], [id$="-attachments"], video, img[src^="blob:"], '
+                'img[src*="pbs.twimg.com/media/"], button[aria-label^="Remove" i]')
+# The last check runs inside the click itself, before the app can handle the event.
+_SEND_GUARD = """(button, expected) => {
+  const form = button.closest('form'), box = form && form.querySelector('textarea');
+  const state = {blocked: false};
+  addEventListener('click', event => {
+    if (location.href === expected.route && event.composedPath().includes(button) && button.closest('form') === form &&
+        form.querySelectorAll('textarea').length === 1 && box.isConnected && box.value === expected.text) return;
+    state.blocked = true;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, {capture: true, once: true});
+  return state;
+}"""
+_TOASTS = """nodes => nodes.filter(node => node.getClientRects().length).slice(0, 16).map(node => ({
+  text: node.innerText, links: [...node.querySelectorAll('a[href*="/status/"]')].slice(0, 8).map(a => a.getAttribute('href'))}))"""
+_SENT = re.compile(r"\bYour (?:post|reply) was sent\b", re.I)
 _MODERN_TOAST = '[data-sonner-toast], section[aria-label^="Notifications"] li'
 _MODERN_FOLLOW = 'main button[aria-label="{} @{}" i]:not(article *):not(aside *):visible'
 # X names the state by its action: the button of a followed account reads "Unfollow @name".
-_MODERN_FOLLOWED = _MODERN_FOLLOW.format("Unfollow", "{0}") + ", " + _MODERN_FOLLOW.format("Following", "{0}")
+_MODERN_RELATION = r"""handle => [...document.querySelectorAll('main button[aria-label]')]
+  .filter(node => !node.closest('article, aside') && node.getClientRects().length && getComputedStyle(node).visibility === 'visible')
+  .map(node => node.getAttribute('aria-label').trim().toLowerCase())
+  .filter(label => label.endsWith(' @' + handle.toLowerCase()))
+  .map(label => label.slice(0, label.lastIndexOf(' @')))
+  .filter(state => /^(?:follow|follow back|following|unfollow|requested|pending|cancel(?: follow)? request|unblock|blocked)$/.test(state))"""
 # The server sends finished markup, and React attaches to it seconds later. A click before that does nothing.
 _MODERN_LIVE = """node => !document.documentElement.hasAttribute('data-app-version') ||
-  node.hasAttribute('data-testid') || Object.keys(node).some(key => key.startsWith('__react'))"""
+  Object.keys(node).some(key => key.startsWith('__reactProps'))"""
 _URL = re.compile(r"https?://\S+", re.I)
+_CLOCK_SKEW = timedelta(seconds=2)
 _MODERN_CONNECTIONS = r"""limit => {
   const label = /^(?:Follow|Follow back|Following|Unfollow|Requested|Pending|Unblock|Blocked) @([A-Za-z0-9_]{1,15})$/;
   const visible = node => !!node.getClientRects().length && getComputedStyle(node).visibility === 'visible';
   const main = [...document.querySelectorAll('main')].filter(visible);
   if (main.length !== 1) return null;
+  const tabs = [...main[0].querySelectorAll('[role="tab"][aria-selected="true"]')].filter(visible);
+  if (tabs.length > 1 || tabs.some(tab => new URL(tab.getAttribute('href') || '', location.href).pathname.toLowerCase() !==
+    location.pathname.replace(/\/$/, '').toLowerCase())) return null;
+  const suggested = node => {
+    const box = node.closest('section, [role="region"]');
+    return !!box && /^(?:who to follow|you might like|suggested|recommended)/i.test(
+      (box.getAttribute('aria-label') || box.querySelector('h2, h3')?.textContent || '').trim());
+  };
   const owned = node => [...node.querySelectorAll('button[aria-label]')].filter(button =>
-    label.test(button.getAttribute('aria-label')) && visible(button) && !button.closest('article, aside'));
-  const rows = [];
+    label.test(button.getAttribute('aria-label')) && visible(button) && !button.closest('article, aside') && !suggested(button));
+  const rows = [], seen = new Set();
   for (const button of owned(main[0]).slice(0, 100)) {
-    const handle = button.getAttribute('aria-label').match(label)[1];
+    const handle = button.getAttribute('aria-label').match(label)[1].toLowerCase();
+    if (seen.has(handle)) continue;
     let row = button;
     while (row.parentElement !== main[0] && owned(row.parentElement).length === 1 &&
       !row.parentElement.querySelector('[role="tablist"], h1')) row = row.parentElement;
     const identity = [...row.querySelectorAll('a[href]')].some(a =>
-      a.getAttribute('href').toLowerCase() === '/' + handle.toLowerCase() &&
-      a.textContent.trim().toLowerCase() === '@' + handle.toLowerCase());
+      a.getAttribute('href').toLowerCase() === '/' + handle && a.textContent.trim().toLowerCase() === '@' + handle);
     if (!identity) return null;
-    rows.push({handle:handle.toLowerCase(), visible_text:row.innerText});
+    seen.add(handle);
+    rows.push({handle, visible_text:row.innerText.slice(0, 2000)});
     if (rows.length >= limit) break;
   }
   return rows;
@@ -169,6 +203,24 @@ def _posted_at(tweet_id):
         return None
     created = datetime.fromtimestamp(((value >> 22) + 1288834974657) / 1000, tz=timezone.utc)
     return created if created < datetime.now(timezone.utc) + timedelta(days=1) else None
+
+
+def _shown_text(text):
+    """Collapse the spaces X may change, but keep every line break and paragraph."""
+    lines = "\n".join(" ".join(line.split()) for line in text.strip().splitlines())
+    return re.sub(r"\n{3,}", "\n\n", lines)
+
+
+def _sent_text(text):
+    """Match all of a sent text. X shortens its links and can turn a final link into a card."""
+    parts = _URL.split(_shown_text(text))
+    if not any(part.strip() for part in parts):
+        return None
+    link = r"\S+\.\S+"
+    if len(parts) > 1 and not parts[-1]:
+        return re.compile(link.join(re.escape(part) for part in parts[:-1]).removesuffix(r"\ ").removesuffix("\\\n")
+                          + r"(?:\s" + link + ")?")
+    return re.compile(link.join(re.escape(part) for part in parts))
 
 
 def tweet_from_snapshot(data):
@@ -383,6 +435,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         self.page = page
         self.account = account or {}
         self._reusable_navigation = None
+        self._server_ahead = timedelta(0)
 
     @staticmethod
     def _result(action, status="confirmed", **evidence):
@@ -443,6 +496,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                         return True
         self._reusable_navigation = None
         response = await self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        self._note_server_clock(response)
         if response is not None and response.status == 429:
             raise BrowserBlocked("rate_limited")
         if response is not None and response.status in (401, 403):
@@ -456,6 +510,14 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             document = await self._document_identity()
             if document is not None:
                 self._reusable_navigation = (url, time.monotonic(), document)
+
+    def _note_server_clock(self, response):
+        """Post IDs carry X's time, so remember how far this computer's clock is from it."""
+        try:
+            served = parsedate_to_datetime(response.headers["date"])
+            self._server_ahead = served - datetime.now(timezone.utc)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            self._server_ahead = timedelta(0)
 
     async def _document_identity(self):
         try:
@@ -636,9 +698,12 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         while True:
             try:
                 # Patchright evaluates in an isolated world by default, where React's own keys are not visible.
-                live = await control.evaluate(_MODERN_LIVE, isolated_context=False)
-            except TypeError:
-                live = await control.evaluate(_MODERN_LIVE)
+                try:
+                    live = await control.evaluate(_MODERN_LIVE, isolated_context=False)
+                except TypeError:
+                    live = await control.evaluate(_MODERN_LIVE)
+            except Exception:
+                raise BrowserActionError("unsupported_dom") from None
             if live:
                 return
             if time.monotonic() >= deadline:
@@ -669,6 +734,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         await self._wait_visible(control)
         if await control.count() != 1:
             raise BrowserActionError("unsupported_dom")
+        await self._wait_live(control)
         return control
 
     async def _verify_written_target(self, card, target):
@@ -807,14 +873,14 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         if self.page.url.rstrip("/").lower() != target.lower():
             raise BrowserActionError("profile_mismatch")
         column = self.page.get_by_test_id("primaryColumn")
-        modern = self.page.locator('main button[aria-label*="follow" i][aria-label*=" @"]:visible')
+        modern = self.page.locator('main button[aria-label*=" @"]:visible')
         await self._wait_visible(column.or_(modern))
         if not await column.count():
             rows = await self.page.evaluate(_MODERN_CONNECTIONS, limit)
             if not rows or self.page.url.rstrip("/").lower() != target.lower():
                 raise BrowserActionError("unsupported_dom")
-            connections = list({row["handle"]: {"handle": row["handle"], "url": "https://x.com/" + row["handle"],
-                                                "visible_text": row["visible_text"]} for row in rows}.values())
+            connections = [{"handle": row["handle"], "url": "https://x.com/" + row["handle"],
+                            "visible_text": row["visible_text"]} for row in rows]
             return {"handle": handle, "relationship": relationship, "connections": connections,
                     "count": len(connections), "partial": True, "pagination": "visible_only", "source": "browser_dom"}
         if await column.count() != 1:
@@ -874,7 +940,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         button = await self._action_button(card, "like")
         await self._verify_action_target(card, target)
         self._before_write()
-        await button.click()
+        await self._click_once(button)
         try:
             await inverse.wait_for(state="visible", timeout=10000)
         except Exception:
@@ -895,7 +961,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         confirm = await self._open_confirm_menu(button, "retweetConfirm")
         await self._verify_action_target(card, target)
         self._before_write()
-        await confirm.click()
+        await self._click_once(confirm)
         try:
             await inverse.wait_for(state="visible", timeout=10000)
         except Exception:
@@ -924,7 +990,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             raise BrowserActionError("unsupported_dom")
         await self._verify_profile_target(header, handle)
         self._before_write()
-        await button.click()
+        await self._click_once(button)
         try:
             await inverse.wait_for(state="visible", timeout=10000)
         except Exception:
@@ -933,28 +999,30 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         return self._result("follow", handle=handle, observed="unfollow_control")
 
     async def _modern_follow(self, handle):
-        async def verify():
+        async def relation():
             if (self.page.url.rstrip("/").lower() != "https://x.com/" + handle.lower()
                     or await self.page.evaluate(_MODERN_PROFILE, handle) is None):
                 raise BrowserActionError("profile_mismatch")
-        await verify()
-        inverse = self.page.locator(_MODERN_FOLLOWED.format(handle))
-        if await self._is_visible(inverse):
+            states = await self.page.evaluate(_MODERN_RELATION, handle)
+            return states[0] if len(states) == 1 else None
+        state = await relation()
+        if state in ("following", "unfollow"):
             return self._result("follow", "already_done", handle=handle, observed="following_control")
-        button = self.page.locator(_MODERN_FOLLOW.format("Follow", handle) + ", " + _MODERN_FOLLOW.format("Follow back", handle))
-        if await button.count() != 1:
+        if state not in ("follow", "follow back"):
             raise BrowserActionError("unsupported_dom")
+        button = self.page.locator(_MODERN_FOLLOW.format(state, handle))
         await self._wait_live(button)
-        await verify()
+        if await relation() != state:
+            raise BrowserActionError("unsupported_dom")
         self._before_write()
-        await button.click()
-        try:
-            await inverse.first.wait_for(state="visible", timeout=10000)
-            await verify()
-        except Exception:
+        await self._click_once(button)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
             await self.check_blocked()
-            raise BrowserActionError("outcome_unknown") from None
-        return self._result("follow", handle=handle, observed="following_control")
+            if await relation() in ("following", "unfollow"):
+                return self._result("follow", handle=handle, observed="following_control")
+            await asyncio.sleep(0.1)
+        raise BrowserActionError("outcome_unknown")
 
     @staticmethod
     def _text(text):
@@ -962,76 +1030,82 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
             raise BrowserActionError("invalid_input")
         return text
 
+    def _own_handles(self):
+        return {str(value).removeprefix("@").lower() for value in (self.account.get("self_handles") or [])}
+
+    def _created_since(self, tweet_id, submitted_at):
+        """True for a post ID made after the submission, by this clock or by X's."""
+        created, now = _posted_at(tweet_id), datetime.now(timezone.utc)
+        ahead = self._server_ahead
+        return (created is not None and
+                min(submitted_at, submitted_at + ahead) - _CLOCK_SKEW <= created <= max(now, now + ahead) + _CLOCK_SKEW)
+
+    async def _toasts(self):
+        toasts = self.page.get_by_test_id("toast").or_(self.page.locator(_MODERN_TOAST))
+        return await toasts.evaluate_all(_TOASTS)
+
     async def _observe_submission(self, before, text, action, target=None, submitted_at=None):
         deadline = time.monotonic() + self.action_confirmation_timeout_ms / 1000
-        own = {str(value).removeprefix("@").lower() for value in (self.account.get("self_handles") or [])}
+        own = self._own_handles()
         while time.monotonic() < deadline:
             await self.check_blocked()
+            cards = {}
             for data in await self._snapshots():
                 tweet = tweet_from_snapshot(data)
-                if not tweet or tweet.tweet_id in before or tweet.text_content != text:
-                    continue
-                if own and str(tweet.user_handle).removeprefix("@").lower() not in own:
-                    continue
-                if not own:
-                    continue
-                return self._result(action, tweet_id=tweet.tweet_id, tweet_url=str(tweet.tweet_url),
-                                    reply_to=target, observed="new_own_permalink_and_text")
-            toast = self.page.get_by_test_id("toast").or_(self.page.locator(_MODERN_TOAST))
-            if await self._is_visible(toast):
-                text_value = await toast.first.inner_text()
-                if re.search(r"\bYour (?:post|reply) was sent\b", text_value, re.I):
-                    links = toast.first.locator('a[href*="/status/"]')
-                    for index in range(min(await links.count(), 8)):
-                        href = await links.nth(index).get_attribute("href")
-                        identifier = status_id(href)
-                        if identifier and identifier not in before:
-                            return self._result(action, tweet_id=identifier,
-                                                tweet_url=urljoin("https://x.com", href), reply_to=target,
-                                                observed="submission_toast_and_new_permalink")
+                if (tweet and own and tweet.tweet_id not in before and tweet.text_content == text
+                        and str(tweet.user_handle).removeprefix("@").lower() in own
+                        and (submitted_at is None or self._created_since(tweet.tweet_id, submitted_at))):
+                    cards[tweet.tweet_id] = str(tweet.tweet_url)
+            links = {}
+            for href in (href for toast in await self._toasts() if _SENT.search(toast["text"]) for href in toast["links"]):
+                identifier, author = status_id(href), urlsplit(urljoin("https://x.com", href)).path.split("/")[1].lower()
+                if (identifier and identifier not in before and (not own or author in own or author == "i")
+                        and (submitted_at is None or self._created_since(identifier, submitted_at))):
+                    links[identifier] = urljoin("https://x.com", href)
+            for found, observed in ((cards, "new_own_permalink_and_text"), (links, "submission_toast_and_new_permalink")):
+                if len(found) == 1 and len(cards | links) == 1:
+                    (identifier, url), = found.items()
+                    return self._result(action, tweet_id=identifier, tweet_url=url, reply_to=target, observed=observed)
             await asyncio.sleep(0.25)
-        if submitted_at is not None and own:
-            return await self._confirm_on_own_profile(text, action, target, own, before, submitted_at)
         raise BrowserActionError("outcome_unknown")
 
-    async def _confirm_on_own_profile(self, text, action, target, own, before, submitted_at):
-        """Look once for the sent post on the account's own profile; never submit again.
+    async def _confirm_by_reading(self, text, action, submitted_at, before, target_url=None):
+        """Load the one page that must show the sent post, and never submit again.
 
-        A match needs the account's own handle, a post ID created after the
-        submission, and the reviewed text. X shortens links when it shows them,
-        so text after the first link is not compared.
+        A post is looked for on the account's own profile. A reply is looked for
+        below its target, because a profile does not prove what a reply answers.
         """
-        link = _URL.search(text)
-        expected = " ".join((text[:link.start()] if link else text).split())
-        if expected:
-            suffix = "/with_replies" if target is not None else ""
-            await self.navigate("https://x.com/" + sorted(own)[0] + suffix)
-            matches = {}
-            for data in await self._snapshots():
-                tweet = tweet_from_snapshot(data)
-                if (not tweet or tweet.tweet_id in before or tweet.tweet_id == target
-                        or str(tweet.user_handle).removeprefix("@").lower() not in own):
-                    continue
-                created = _posted_at(tweet.tweet_id)
-                shown = " ".join(tweet.text_content.split())
-                if created is None or created < submitted_at - timedelta(seconds=5):
-                    continue
-                if shown == expected or (link and shown.startswith(expected)):
-                    matches[tweet.tweet_id] = tweet
-            if len(matches) == 1:
-                tweet = next(iter(matches.values()))
-                return self._result(action, tweet_id=tweet.tweet_id, tweet_url=str(tweet.tweet_url),
-                                    reply_to=target, observed="own_profile_new_post_and_text")
+        own, expected = self._own_handles(), _sent_text(text)
+        if expected is None or len(own) != 1:
+            raise BrowserActionError("outcome_unknown")
+        handle, = own
+        target = status_id(target_url)
+        place = target_url or "https://x.com/" + handle
+        await self.navigate(place)
+        deadline = time.monotonic() + self.action_confirmation_timeout_ms / 1000
+        while True:
+            await self.check_blocked()
+            if self.page.url.rstrip("/").lower() != place.lower():
+                break
+            tweets = [tweet for data in await self._snapshots() if (tweet := tweet_from_snapshot(data))]
+            order = [tweet.tweet_id for tweet in tweets]
+            if target is not None:
+                tweets = tweets[order.index(target) + 1:] if target in order else []
+            found = {tweet.tweet_id: tweet for tweet in tweets
+                     if tweet.tweet_id not in before and str(tweet.user_handle).removeprefix("@").lower() == handle
+                     and expected.fullmatch(_shown_text(tweet.text_content)) and self._created_since(tweet.tweet_id, submitted_at)}
+            if len(found) == 1:
+                (identifier, tweet), = found.items()
+                return self._result(action, tweet_id=identifier, tweet_url=str(tweet.tweet_url), reply_to=target,
+                                    observed="own_reply_below_its_target" if target else "own_profile_new_post_and_text")
+            if found or time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.25)
         raise BrowserActionError("outcome_unknown")
 
     async def _submission_baseline(self):
         identifiers = {status_id(data.get("status_url")) for data in await self._snapshots()}
-        toast = self.page.get_by_test_id("toast").or_(self.page.locator(_MODERN_TOAST))
-        if await self._is_visible(toast):
-            links = toast.first.locator('a[href*="/status/"]')
-            for index in range(min(await links.count(), 8)):
-                identifiers.add(status_id(await links.nth(index).get_attribute("href")))
-        return identifiers
+        return identifiers | {status_id(href) for toast in await self._toasts() for href in toast["links"]}
 
     async def _verify_reply_target(self, composer, target, original=None, route=None):
         if route is not None and self.page.url != route:
@@ -1124,7 +1198,7 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
         if submission_route is not None and self.page.url != submission_route:
             raise BrowserActionError("unsupported_dom")
         if not await composer.get_by_test_id("tweetTextarea_0").count():
-            return await self._submit_modern(text, composer, action, media=media, target=target,
+            return await self._submit_modern(text, composer, action, media=media, target=target, reply_snapshot=reply_snapshot,
                                              route=reply_route or submission_route, quote_author=quote_author)
         if target is not None:
             await self._verify_reply_target(composer, target, reply_snapshot, reply_route)
@@ -1167,41 +1241,74 @@ class XBrowser(ControlsMixin, NotificationsMixin, AnalyticsMixin, MessagingMixin
                     or self.page.url != submission_route):
                 raise BrowserActionError("unsupported_dom")
         self._before_write()
-        await button.click()
+        await self._click_once(button)
         return await self._observe_submission(before, text, action, target)
 
-    async def _submit_modern(self, text, composer, action, *, media=None, target=None, route=None, quote_author=None):
+    async def _verify_modern_reply(self, composer, target):
+        """The route names the target; a post that the dialog shows must agree with it."""
+        cards = composer.locator(_UNFRAMED_CARD + ':visible')
+        shown = {status_id((await cards.nth(index).evaluate(_SNAPSHOT)).get("status_url"))
+                 for index in range(min(await cards.count(), 8))}
+        if shown - {None, target}:
+            raise BrowserActionError("tweet_not_found")
+
+    async def _submit_modern(self, text, composer, action, *, media=None, target=None, route=None, reply_snapshot=None, quote_author=None):
         """Submit once in the new app's composer; the route names the exact reply target."""
         if media or quote_author is not None:
             raise BrowserActionError("unsupported_dom")
         routes = (["https://x.com/compose/post?in_reply_to=" + target] if target is not None else
                   ["https://x.com/compose/post", "https://x.com/compose/tweet"])
-        textbox = composer.locator("form textarea:visible")
-        button = composer.get_by_role("button", name="Reply" if target is not None else "Post", exact=True)
+        mismatch = "tweet_not_found" if target is not None else "unsupported_dom"
+        form = composer.locator("form:has(textarea:visible)")
+        textbox = form.locator("textarea:visible")
+        button = form.get_by_role("button", name="Reply" if target is not None else "Post", exact=True)
 
-        async def verify():
+        async def verify(written=None):
             if route not in routes or self.page.url != route:
-                raise BrowserActionError("tweet_not_found" if target is not None else "unsupported_dom")
-            if await composer.count() != 1 or await textbox.count() != 1 or await button.count() != 1:
-                raise BrowserActionError("unsupported_dom")
+                raise BrowserActionError(mismatch)
+            for part in (composer, form, textbox, button):
+                if await part.count() != 1:
+                    raise BrowserActionError("unsupported_dom")
+            if target is not None:
+                await self._verify_modern_reply(composer, target)
+            else:
+                await self._verify_standalone(composer, written)
+            if (await textbox.input_value() != written if written is not None else
+                    (await textbox.input_value()).strip() or await self._any_visible(form.locator(_DRAFT_MEDIA))):
+                raise BrowserActionError("unsupported_dom" if written is not None else "composer_not_empty")
         await verify()
         await self._wait_live(textbox)
-        if (await textbox.input_value()).strip():
-            raise BrowserActionError("composer_not_empty")
-        before = await self._submission_baseline()
+        await verify()
         await textbox.fill(text)
         deadline = time.monotonic() + 5
         while not await button.is_enabled():
             if time.monotonic() >= deadline:
                 raise BrowserActionError("send_disabled")
             await asyncio.sleep(0.1)
-        await verify()
-        if await textbox.input_value() != text:
-            raise BrowserActionError("unsupported_dom")
+        await self._wait_live(button)
+        before = await self._submission_baseline()
+        await verify(text)
         self._before_write()
+        guard = await button.evaluate_handle(_SEND_GUARD, {"route": route, "text": text})
         submitted_at = datetime.now(timezone.utc)
-        await button.click()
-        return await self._observe_submission(before, text, action, target, submitted_at)
+        await self._click_once(button)
+        try:
+            blocked = await guard.evaluate("state => state.blocked")
+        except Exception:
+            blocked = False
+        if blocked:
+            raise BrowserActionError(mismatch)
+        target_url = urljoin("https://x.com", reply_snapshot["status_url"]) if target is not None else None
+        try:
+            return await self._observe_submission(before, text, action, target, submitted_at)
+        except BrowserActionError:
+            pass
+        try:
+            return await self._confirm_by_reading(text, action, submitted_at, before, target_url)
+        except BrowserBlocked:
+            raise
+        except Exception:
+            raise BrowserActionError("outcome_unknown") from None
 
     async def _visible_composer(self):
         buttons = self.page.locator('[data-testid="tweetButton"]:visible')

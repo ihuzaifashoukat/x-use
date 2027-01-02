@@ -14,8 +14,26 @@ from test_modern_post_dom import focal, modern
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 
-def new_id(offset=30):
+def new_id(offset=0):
     return str((int((time.time() + offset) * 1000) - 1288834974657) << 22)
+
+
+def served(app, path, build):
+    """Serve a page whose post gets its ID when the page loads, as on X. Return the IDs."""
+    identifiers = []
+
+    def document():
+        identifiers.append(new_id())
+        modern(app, path, build(identifiers[-1]))
+        body, app.documents[path] = app.documents[path], document
+        return body
+    app.documents[path] = document
+    return identifiers
+
+
+async def dispatched_id(app):
+    """The ID that the composer gave to the post at the click."""
+    return await app.page.locator("html").get_attribute("data-new-id")
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +49,7 @@ def composer(kind="Post", *, draft="", route="/compose/post", toast="", stays_di
       <button aria-label="Add poll" type="button"></button><button aria-label="Schedule post" type="button"></button>
       <button id="send" type="button" disabled><span>{kind}</span></button></form></div>
       <script>(() => {{
+      window.newId=(offset=0)=>String((BigInt(Date.now()+offset*1000)-1288834974657n)<<22n);
       history.replaceState({{}}, '', '{route}');
       const box=document.querySelector('[role=dialog] textarea'), send=document.querySelector('#send');
       box.addEventListener('input',()=>{{send.disabled={str(stays_disabled).lower()} || !box.value}});
@@ -38,11 +57,11 @@ def composer(kind="Post", *, draft="", route="/compose/post", toast="", stays_di
         const root=document.documentElement.dataset;
         root.sendClicks=String(+(root.sendClicks||0)+1);root.submittedText=box.value;
         document.querySelector('[role=dialog]').remove();
-        document.body.insertAdjacentHTML('beforeend',`{toast}`);
+        document.body.insertAdjacentHTML('beforeend',`{toast}`.replaceAll('NEW_ID',root.newId=newId()));
       }});}})()</script>'''
 
 
-def toast(identifier="124"):
+def toast(identifier="NEW_ID"):
     return ('<section aria-label="Notifications alt+T"><ol><li data-sonner-toast>Your post was sent. '
             f'<a href="/fixture/status/{identifier}">View</a></li></ol></section>')
 
@@ -65,24 +84,24 @@ async def sent(app):
 async def test_post_submits_once_and_reads_the_new_permalink_from_the_toast(app):
     modern(app, "/compose/tweet", composer(toast=toast()))
     result = await app.adapter.post("Reviewed post\nsecond line")
-    assert result["success"] and result["evidence"]["tweet_id"] == "124"
+    assert result["success"] and result["evidence"]["tweet_id"] == await dispatched_id(app)
     assert await app.clicks() == 1 and await sent(app) == "Reviewed post\nsecond line"
 
 
 async def test_post_without_a_toast_is_confirmed_once_on_the_own_profile(app):
-    identifier = new_id()
     modern(app, "/compose/tweet", composer())
-    modern(app, "/fixture", focal("77", "fixture", "An older post") + focal(identifier, "fixture", "Reviewed post"))
+    made = served(app, "/fixture", lambda identifier: focal("77", "fixture", "An older post") +
+                  focal(identifier, "fixture", "Reviewed post"))
     result = await app.adapter.post("Reviewed post")
-    assert result["evidence"]["tweet_id"] == identifier
+    assert [result["evidence"]["tweet_id"]] == made
     assert result["evidence"]["observed"] == "own_profile_new_post_and_text"
 
 
 @pytest.mark.parametrize("offset,handle,text", [
-    (-3600, "fixture", "Reviewed post"), (30, "someone", "Reviewed post"), (30, "fixture", "Different")])
+    (-3600, "fixture", "Reviewed post"), (0, "someone", "Reviewed post"), (0, "fixture", "Different")])
 async def test_an_old_foreign_or_different_post_never_confirms_a_submission(app, offset, handle, text):
     modern(app, "/compose/tweet", composer())
-    modern(app, "/fixture", focal(new_id(offset), handle, text))
+    served(app, "/fixture", lambda identifier: focal(new_id(offset) if offset else identifier, handle, text))
     with pytest.raises(BrowserActionError, match="outcome_unknown"):
         await app.adapter.post("Reviewed post")
 
@@ -107,15 +126,15 @@ async def test_media_on_the_modern_composer_stops_before_upload(app, tmp_path):
 
 
 async def test_reply_uses_the_dialog_bound_to_the_exact_target(app):
-    reply_page(app, composer("Reply", route="/compose/post?in_reply_to=123", toast=toast("125")))
+    reply_page(app, composer("Reply", route="/compose/post?in_reply_to=123", toast=toast()))
     result = await app.adapter.reply("https://x.com/someuser/status/123", "Reviewed reply")
-    assert result["evidence"]["tweet_id"] == "125" and result["evidence"]["reply_to"] == "123"
+    assert result["evidence"]["tweet_id"] == await dispatched_id(app) and result["evidence"]["reply_to"] == "123"
     assert await app.clicks() == 1 and await sent(app) == "Reviewed reply"
 
 
 @pytest.mark.parametrize("route", ["/compose/post?in_reply_to=999", "/compose/post", "/someuser/status/123"])
 async def test_reply_without_proof_of_the_target_never_submits(app, route):
-    reply_page(app, composer("Reply", route=route, toast=toast("125")))
+    reply_page(app, composer("Reply", route=route, toast=toast()))
     with pytest.raises(BrowserActionError, match="tweet_not_found"):
         await app.adapter.reply("https://x.com/someuser/status/123", "Reviewed reply")
     assert await app.clicks() == 0

@@ -167,3 +167,51 @@ async def test_a_page_with_no_rows_fails_closed(app):
     with pytest.raises(BrowserActionError) as caught:
         await app.adapter.get_notifications()
     assert caught.value.reason == "unsupported_dom"
+
+
+async def only_row(app, row):
+    notifications(app, "/notifications", [row])
+    return (await app.adapter.get_notifications())["notifications"][0]
+
+
+async def test_an_earlier_link_to_another_post_is_not_the_post(app):
+    own, other = snowflake(SOON), str(int(snowflake(SOON)) - (1000 << 22))
+    row = await only_row(app, card("erin", own, "Actual text", before=f'<a href="/mallory/status/{other}">Earlier</a>'))
+    assert [(post["post_id"], post["text"]) for post in row["related_posts"]] == [(own, "Actual text")]
+    assert row["created_at"] == "2026-10-09T00:00:00Z"
+
+
+@pytest.mark.parametrize("change", [
+    lambda row: row.replace("/erin/status/", "/mallory/status/"),
+    lambda row: row.replace('-time">', '-clock">').replace("</article>", '<a href="/erin/status/1">Other</a></article>')])
+async def test_a_post_row_with_conflicting_links_has_no_post_id(app, change):
+    row = await only_row(app, change(card("erin", snowflake(SOON), "Actual text")))
+    assert all(post["post_id"] is None for post in row["related_posts"])
+    assert row["created_at"] is None and row["post_context_partial"]
+
+
+@pytest.mark.parametrize("copy,preview,expected", [
+    ("te sigue", "liked your post", "unknown"), ("liked your post", "followed you", "like")])
+async def test_preview_text_never_sets_the_event_type(app, copy, preview, expected):
+    row = await only_row(app, event("icon-heart-fill", ["alice"], copy, preview=preview))
+    assert row["type"] == expected and row["related_posts"][0]["text"] == preview
+
+
+async def test_preview_text_never_sets_the_date(app):
+    row = await only_row(app, event("icon-heart-fill", ["alice"], "liked your post", when="Yesterday", preview="Dec 1"))
+    assert row["timestamp_text"] is None
+
+
+async def test_an_avatar_inside_the_preview_is_not_an_actor(app):
+    extra = '<div dir="auto" lang="en"><a href="/bob"><img alt="@bob" src="https://x.com/bob.jpg"></a></div>'
+    row = await only_row(app, event("icon-person-fill", ["alice"], "followed you", extra=extra))
+    assert [actor["handle"] for actor in row["actors"]] == ["alice"]
+
+
+async def test_articles_that_are_not_events_or_posts_are_skipped(app):
+    suggestion = ('<section aria-label="Who to follow"><article><a href="/bob"><img alt="@bob" src="https://x.com/bob.jpg"></a>'
+                  '<button><svg data-icon="icon-plus"></svg>Follow</button></article></section>')
+    notifications(app, "/notifications", [
+        event("icon-person-fill", ["alice"], "followed you"), suggestion, "<article>Promoted</article>"])
+    result = await app.adapter.get_notifications()
+    assert result["count"] == 1 and [a["handle"] for a in result["notifications"][0]["actors"]] == ["alice"]

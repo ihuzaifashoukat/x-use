@@ -96,14 +96,20 @@ _PIN_SEGMENT = (
     'input[type="text"][inputmode="numeric"][maxlength="1"]'
     '[pattern="[0-9]*"][aria-label^="Digit "]'
 )
-# The current gate has one overlay input in a group named Passcode. The older
-# gate had four inputs with maxlength 1, which _PIN_SEGMENT still matches.
-_PIN_SINGLE = (
-    '[role="group"][aria-label="Passcode"] '
-    'input[type="text"][inputmode="numeric"][aria-label^="Digit "]:not([maxlength])'
-)
+# The current gate has one input in a group named Passcode. Its label names the
+# next digit. The older gate had four inputs with maxlength 1.
+_PIN_SINGLE = ", ".join(
+    f'[role="group"][aria-label="Passcode"] input[type="text"][inputmode="numeric"][aria-label="Digit {index} of 4"]:not([maxlength])'
+    for index in range(1, 5))
+# Keyboard input and the driver's fill() go to the focused element, which the page can change.
+_SET_PIN = """(node, digit) => {
+  if (!digit && !node.value) return;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(node, digit);
+  node.dispatchEvent(new InputEvent('input', {bubbles: true, composed: true, data: digit || null,
+    inputType: digit ? 'insertText' : 'deleteContentBackward'}));
+}"""
 _PASSCODE_PROMPT = re.compile(r"^Enter Passcode$", re.I)
-_PASSCODE_ERROR = re.compile(r"^(?:Incorrect|Invalid|Wrong) passcode(?:\.?|\. Try again\.?|, try again\.?)$", re.I)
+_PASSCODE_ERROR = re.compile(r"^(?:(?:Incorrect|Invalid|Wrong) passcode(?:\.?|\. Try again\.?|, try again\.?)|Too many (?:incorrect )?attempts\b.{0,80})$", re.I)
 _EMPTY_INBOX = re.compile(
     r"^(?:No messages(?: yet)?|Your inbox is empty|Welcome to your inbox!|"
     r"No conversations(?: yet)?|No results(?: found)?)$", re.I
@@ -2732,6 +2738,29 @@ class MessagingMixin:
             raise await self._dom_error("unsupported_dom", "passcode_single_too_many", field_count=len(fields))
         return fields
 
+    async def _type_single_passcode(self, pin: str, node: Any) -> None:
+        """Give each digit to the reviewed input itself, never to the focused element.
+
+        The gate clears its input after each digit, moves the label to the next
+        one and submits by itself after the fourth. Stop at any other state.
+        Never press Enter, click Forgot passcode or retry a PIN.
+        """
+        for index, digit in enumerate(pin, 1):
+            deadline = asyncio.get_running_loop().time() + 2
+            while await node.get_attribute("aria-label") != f"Digit {index} of 4":
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise BrowserActionError("unlock_failed")
+                await asyncio.sleep(0.05)
+            try:
+                await self.check_blocked()
+            except BrowserBlocked as exc:
+                if exc.reason != "pin_required":
+                    raise
+            if (len(await self._single_passcode_field()) != 1 or not await node.is_visible() or await node.input_value()
+                    or await self._visible(self.page.get_by_text(_PASSCODE_ERROR, exact=True))):
+                raise BrowserActionError("unlock_failed")
+            await node.evaluate(_SET_PIN, digit)
+
     @_safe_dom_errors("unlock_failed")
     async def unlock_messages(self, pin: str) -> dict[str, Any]:
         """Submit an explicitly supplied PIN once; never persist or report it."""
@@ -2757,6 +2786,9 @@ class MessagingMixin:
                 if exc.reason != "pin_required":
                     raise
             segments = await self._segmented_passcode_fields()
+            single = await self._single_passcode_field()
+            if single and await self._visible(self.page.locator(_PIN_SEGMENT)):
+                raise await self._dom_error("unsupported_dom", "unlock_ambiguous_pin_gate", on_recovery=True)
             if segments:
                 standard_visible = bool(await self._visible(self.page.locator(_PIN_INPUT)))
                 if len(pin) != 4 or standard_visible:
@@ -2764,7 +2796,6 @@ class MessagingMixin:
                 fields = segments
                 segmented = True
                 break
-            single = await self._single_passcode_field()
             if single:
                 standard_visible = bool(await self._visible(self.page.locator(_PIN_INPUT)))
                 if len(pin) != 4 or standard_visible:
@@ -2797,6 +2828,7 @@ class MessagingMixin:
             if asyncio.get_running_loop().time() >= deadline:
                 raise await self._dom_error("unsupported_dom", "unlock_wait_gate_timeout", on_recovery=self._on_passcode_recovery())
             await asyncio.sleep(0.1)
+        secrets = [await field.element_handle() for field in fields]
         try:
             if any([not await field.is_enabled() for field in fields]):
                 raise BrowserActionError("unlock_failed")
@@ -2812,20 +2844,7 @@ class MessagingMixin:
                         raise BrowserActionError("unlock_failed")
                     await current_fields[index].fill(digit)
             elif single_input:
-                # The gate has one input and submits by itself after the fourth
-                # digit. Type one key at a time, as a person does. Never press
-                # Enter, click Forgot passcode or retry a PIN.
-                for digit in pin:
-                    try:
-                        await self.check_blocked()
-                    except BrowserBlocked as exc:
-                        if exc.reason != "pin_required":
-                            raise
-                    current_fields = await self._single_passcode_field()
-                    if len(current_fields) != 1:
-                        raise BrowserActionError("unlock_failed")
-                    await current_fields[0].press_sequentially(digit)
-                    await asyncio.sleep(0.15)
+                await self._type_single_passcode(pin, secrets[0])
             else:
                 await fields[0].fill(pin)
                 buttons = self.page.get_by_role("button", name=re.compile(r"^(?:Unlock|Continue|Confirm|Next)$", re.I))
@@ -2836,7 +2855,7 @@ class MessagingMixin:
             deadline = asyncio.get_running_loop().time() + self.messaging_timeout_ms / 1000
             while True:
                 prompt = await self._visible(self.page.get_by_text(_PASSCODE_PROMPT, exact=True)) if segmented or single_input else []
-                if not await self._visible(self.page.locator(f"{_PIN_INPUT}, {_PIN_SEGMENT}, {_PIN_SINGLE}")) and not prompt:
+                if not await self._visible(self.page.locator(f"{_PIN_INPUT}, {_PIN_SEGMENT}, {_PIN_SINGLE}")) and not prompt and not (single_input and self._on_passcode_recovery()):
                     await self._wait_messaging_view()
                     return {"success": True, "action": "unlock_messages", "status": "confirmed", "source": "browser_dom"}
                 if await self._visible(self.page.get_by_text(_PASSCODE_ERROR, exact=True)):
@@ -2854,9 +2873,8 @@ class MessagingMixin:
         except Exception:
             raise BrowserActionError("unlock_failed") from None
         finally:
-            for field in fields:
+            for node in secrets:
                 try:
-                    if await field.is_visible():
-                        await field.fill("")
+                    await node.evaluate(_SET_PIN, "")
                 except Exception:
                     pass

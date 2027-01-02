@@ -12,36 +12,38 @@ project follows [semantic versioning](https://semver.org/). See
 
 ### Fixed
 
-- Posts, replies and follows work again on the current X web app (issue #51).
-  A text post or reply uses the new composer dialog. A reply needs the exact
-  route `/compose/post?in_reply_to=<id>` of the reviewed post before it types.
-  Each write clicks once. When X shows no confirmation, the account's own
-  profile is read once for a post with the same text and a later post ID;
-  without a match the result stays `outcome_unknown`. Posts with media, quote
-  posts, `unfollow_profile`, `delete_tweet`, `edit_tweet` and analytics still
-  stop with `unsupported_dom` on the new app.
-- A write waits until the current X web app handles events on its control. The
-  page can show finished buttons about three seconds before that, and a click in
-  that gap has no handler. A control that never becomes live is not clicked.
+- Text posts, replies and follows work on X's new web app (issue #51).
+  Posts with media, quote posts, `unfollow_profile`, `delete_tweet`,
+  `edit_tweet` and analytics still stop with `unsupported_dom` there.
+  - A reply needs the exact address `/compose/post?in_reply_to=<id>` of the
+    reviewed post. x-use checks the address, the form and the text before it types,
+    before it clicks and inside the click itself. If any of them changed, nothing
+    is sent.
+  - A post is confirmed only by a single new post ID that X created after the
+    click. An older "Your post was sent" message, an older post or a post by
+    another account does not count.
+  - When X shows no such message, x-use loads one page and never sends again. A
+    post must appear on the account's own profile with the full text. A reply must
+    appear below the post it answers. Otherwise the result is `outcome_unknown`.
+    This needs exactly one handle in `self_handles`.
+- Likes, reposts, bookmarks, their undo actions, follows and posts wait until X's
+  new web app handles events on the button. The page can show finished buttons
+  about three seconds before that. A button that never becomes live is not clicked.
 - `get_profile` and `follow_profile` work on profiles where X shows the join date
-  as plain text followed by an arrow icon. Before, the profile reader stopped with
-  an error there, and a follow ended as `outcome_unknown` without a click.
-- `get_profile_connections` reads followers and following on the current X web
-  app.
-- `unlock_inbox` works again on the current chat passcode gate (issue #51). The gate
-  now has one numeric input in a group named `Passcode`, with no `maxlength`.
-  Before, the unlock looked for four inputs, waited 60 seconds and reported
-  `unsupported_dom`. The new path types one digit at a time and lets the gate
-  submit itself. It never presses Enter, never clicks `Forgot passcode` and never
-  retries a PIN. It needs a four digit PIN, the recovery route and exactly one
-  matching input.
-- Notification reads work again on the current X web app (issue #51).
-  The reader takes `main` as the column when `primaryColumn` is absent. An
-  event row is an `article` with a type icon. It reads the action copy
-  (`followed you`, `liked your post`, `liked your reply`), the avatar
-  alt text for the actor, and the liked post preview. A reply or mention
-  is a feed card. Its creation time comes from the post ID. An event row
-  has only a date such as `Dec 5`, so its `created_at` stays `null`.
+  as plain text followed by an arrow icon.
+- `get_profile_connections` reads followers and following on X's new web app. It
+  leaves out "Who to follow" suggestions.
+- `unlock_inbox` works on the current chat passcode screen (issue #51), which has
+  one input instead of four. x-use gives each digit to that input directly, so a
+  digit cannot reach another field when the page moves the focus. It stops if the
+  screen does not ask for the expected digit, and it never retries a PIN.
+- `get_notifications` reads X's new web app (issue #51). A row must be a post or
+  have a type icon. Text, links and pictures inside a post preview never set the
+  event type, the date or the people. A post's time comes from its ID. Other rows
+  show only a date such as `Dec 5`, so their `created_at` stays `null`.
+- `unfollow_profile` no longer ends as `outcome_unknown` when X adds suggested
+  accounts beside the button. When a browser click reports an error after X took
+  it, write tools now check the result on the page and still never click twice.
 - `post_tweet` no longer stops with `unsupported_dom` when X moves the page from
   `/compose/tweet` to `/compose/post` while it loads. This also affected threads
   that start with a new post. x-use checks the address after the composer opens.

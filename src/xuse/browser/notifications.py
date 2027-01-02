@@ -42,8 +42,10 @@ _SCOPE = r"""(root, route) => {
 _WINDOW = r"""(root, args) => {
   const scopeReady = """ + _SCOPE + r""";
   if (!scopeReady(root,args.route)) return {rows:[],scanned:0,scan_truncated:false};
-  // Legacy rows carry a testid. The current web app marks none, so every article in main is a row.
-  const selector = root.hasAttribute('data-testid') ? 'article[data-testid="notification"],article[data-testid="tweet"]' : 'article';
+  // Legacy rows carry a testid. The current web app marks none: a row is a feed card or has a type icon.
+  const modern = !root.hasAttribute('data-testid');
+  const selector = modern ? 'article' : 'article[data-testid="notification"],article[data-testid="tweet"]';
+  const written = '[data-testid="tweetText"],[data-testid="tweetPhoto"],[id$="-text"],div[dir="auto"][lang],figcaption';
   const frames = '[data-testid="quoteTweet"],[data-slot="embedded-tweet-frame"]';
   const visible = node => {
     if (!node.getClientRects().length) return false;
@@ -61,10 +63,13 @@ _WINDOW = r"""(root, args) => {
     if (!visible(card) || card.parentElement.closest(selector+',aside,[data-testid="sidebarColumn"],[role="dialog"],[data-testid="placementTracking"],'+frames)) continue;
     const own = node => node.closest(selector)===card && visible(node) && !node.closest(frames);
     if ([...card.querySelectorAll('[data-testid="promotedIndicator"],[data-testid="ad"],[data-testid="promotedTweet"],[id$="-promoted"]')].some(own)) continue;
+    const post=modern ? card.getAttribute('role')==='none' || [...card.querySelectorAll('[id$="-author"],[id$="-time"]')].some(own)
+      : card.getAttribute('data-testid')==='tweet';
+    if (modern && !post && ![...card.querySelectorAll('svg[data-icon]')].some(node=>own(node) && !node.closest('a,button,'+written))) continue;
     const links=[...card.querySelectorAll('a[href]')].filter(own).slice(0,40);
     const legacyAvatars=[...card.querySelectorAll('[data-testid^="UserAvatar-Container-"]')].filter(own).slice(0,20);
     // The current web app shows each avatar as an image whose alt text is the handle.
-    const avatars=legacyAvatars.length ? legacyAvatars : [...card.querySelectorAll('img[alt^="@"]')].filter(own).slice(0,20);
+    const avatars=legacyAvatars.length ? legacyAvatars : [...card.querySelectorAll('img[alt^="@"]')].filter(node=>own(node) && !node.closest(written)).slice(0,20);
     const handleOf = avatar => (avatar.getAttribute('data-testid') || '').startsWith('UserAvatar-Container-')
       ? avatar.getAttribute('data-testid').slice('UserAvatar-Container-'.length) : (avatar.getAttribute('alt') || '').slice(1);
     const actors=avatars.map(avatar => {
@@ -83,22 +88,23 @@ _WINDOW = r"""(root, args) => {
     for (const video of [...card.querySelectorAll('video')].filter(own).slice(0,1)) {
       media.push({type:'video',url:video.poster || null,poster_url:video.poster || null});
     }
-    // A post row has the feed card markup. Its ids end in -author, -time or -text.
-    const kind=card.getAttribute('data-testid')==='tweet' || card.getAttribute('role')==='none' ||
-      [...card.querySelectorAll('[id$="-author"],[id$="-time"]')].some(own) ? 'post' : 'notification';
+    const kind=post ? 'post' : 'notification';
     // These exact leaf-span phrases were observed as notification action copy.
     // Never classify a post, preview, quoted post, link, time or media caption.
     const phrases=new Set(['followed you','liked your post','liked your reply','liked 2 of your posts']);
     const actionCopies=kind==='notification' ? [...new Set([...card.querySelectorAll('span')]
-      .filter(node=>own(node) && !node.children.length && !node.closest('a,time,[data-testid="tweetText"],[data-testid="tweetPhoto"],figcaption'))
+      .filter(node=>own(node) && !node.children.length && !node.closest('a,time,'+written))
       .map(node=>node.innerText.trim()).filter(text=>phrases.has(text)))] : [];
-    // Without a time element, the first plain permalink of the card is the primary link.
-    const plainLinks=links.filter(a=>/^\/[A-Za-z0-9_]{1,15}\/status\/[0-9]+\/?$/.test(a.getAttribute('href')));
-    const primary=kind!=='post' ? null : times.length===1 ? times[0].closest('a[href*="/status/"]')?.getAttribute('href')
-      : (!times.length && plainLinks.length ? plainLinks[0].getAttribute('href') : null);
+    // Without a time element, the card's own time link names the post. It must agree with the avatar.
+    const plain=links.filter(a=>!a.closest(written) && /^\/[A-Za-z0-9_]{1,15}\/status\/[0-9]+\/?$/.test(a.getAttribute('href')));
+    const stamped=plain.filter(a=>a.id.endsWith('-time'));
+    const named=[...new Set((stamped.length ? stamped : plain).map(a=>a.getAttribute('href')))];
+    const owner=named.length===1 ? named[0].split('/')[1].toLowerCase() : null;
+    const primary=!post ? null : times.length===1 ? times[0].closest('a[href*="/status/"]')?.getAttribute('href')
+      : (!times.length && avatars.some(avatar=>handleOf(avatar).toLowerCase()===owner) ? named[0] : null);
     // The current web app shows relative text such as 2h, or a date such as Dec 4, in a bare leaf element.
     const stamps=[...new Set([...card.querySelectorAll('span,a,div')]
-      .filter(node=>own(node) && !node.children.length && !node.closest('[data-testid="tweetText"],[id$="-text"]'))
+      .filter(node=>own(node) && !node.children.length && !node.closest(written))
       .map(node=>node.innerText.trim()).filter(text=>/^(?:\d{1,2}[smhdw]|[A-Z][a-z]{2} \d{1,2}(?:, \d{4})?)$/.test(text)))];
     const postLinks=kind==='post' ? (primary ? [primary] : []) : [...new Set(links.map(a=>a.getAttribute('href')).filter(h=>h?.includes('/status/')))].slice(0,10);
     rows.push({row_kind:kind,text:card.innerText.trim().slice(0,12000),actors,
