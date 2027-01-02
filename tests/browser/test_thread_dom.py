@@ -2,6 +2,7 @@
 
 import html
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -81,13 +82,25 @@ async def test_hidden_sidebar_and_promoted_context_are_excluded(app):
     assert result["partial"]
 
 
-async def test_virtualized_scroll_deduplicates_and_preserves_late_dom_order(app):
+async def test_virtualized_scroll_deduplicates_and_preserves_late_dom_order(app, monkeypatch):
     replacement = post("199", "bob", "Late ancestor") + post("200") + post("201", "carol")
     next_page = post("201", "carol") + post("202", "dave")
-    script = '''let wheels=0; window.addEventListener('wheel', () => {
-      wheels++; setTimeout(() => {document.querySelector('#timeline').innerHTML=
-        wheels === 1 ? ''' + json.dumps(replacement) + " : " + json.dumps(next_page) + ''';}, 80);
-    });'''
+    script = f'''const pages = {json.dumps([replacement, next_page])};
+    const state = document.documentElement.dataset;
+    state.rendered = '0';
+    window.addEventListener('wheel', () => setTimeout(() => {{
+      const page = pages[+state.rendered];
+      if (page) document.querySelector('#timeline').innerHTML = page;
+      if (page) state.rendered = String(+state.rendered + 1);
+    }}, 80));'''
+    scrolls = 0
+
+    async def rendered(_seconds):
+        nonlocal scrolls
+        scrolls += 1
+        await app.page.wait_for_function("count => +document.documentElement.dataset.rendered >= count", arg=scrolls)
+
+    monkeypatch.setattr("xuse.browser.threads.asyncio", SimpleNamespace(sleep=rendered))
     app.document("/alice/status/200", document(post("200"), script))
     result = await app.adapter.get_thread(URL, 4)
     assert [tweet.tweet_id for tweet in result["tweets"]] == ["199", "200", "201", "202"]
