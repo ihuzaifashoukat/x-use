@@ -4,6 +4,8 @@ Menu variants are deliberately narrow. Missing controls mean unavailable, not
 permission to use private APIs or act on a nearby post/conversation.
 """
 import asyncio
+import json
+import logging
 import re
 from contextlib import asynccontextmanager, suppress
 
@@ -15,6 +17,18 @@ from .messaging import (
     _safe_dom_errors as safe,
     conversation_url,
 )
+
+logger = logging.getLogger(__name__)
+
+_RECORD_CLICK = """node => {
+  const state = {clicked: false, links: []};
+  node.addEventListener('click', () => {
+    if (state.clicked) return;
+    state.clicked = true;
+    state.links = [...document.querySelectorAll('a[href*="/status/"]')].map(a => a.getAttribute('href'));
+  }, true);
+  return state;
+}"""
 
 
 class ControlsMixin:
@@ -47,6 +61,29 @@ class ControlsMixin:
         if not prompt.search(await sheet.inner_text()) or await reviewed.count() != 1:
             raise await self._dom_error(reason, action + '_confirm_prompt_mismatch', **detail)
         return reviewed.locator(confirm)
+
+    @staticmethod
+    async def _click_once(control, script=_RECORD_CLICK, expected=None):
+        """Click a final control once and return what the page recorded at that moment.
+
+        A driver error does not say if X got the click. Only a recorded click lets
+        the caller look for its result; without one the error stands.
+        """
+        handle = await control.evaluate_handle(script, expected)
+        failure = None
+        try:
+            await control.click()
+        except Exception as error:
+            failure = error
+        try:
+            record = await asyncio.wait_for(handle.evaluate('state => state'), 15)
+        except Exception:
+            record = None
+        if failure is not None:
+            if record is None or not (record['clicked'] or record.get('blocked')):
+                raise failure
+            logger.warning('The click ended with %s, but the page got it.', type(failure).__name__)
+        return record
 
     async def _control_observe(self, predicate, *, on_timeout=None):
         deadline = asyncio.get_running_loop().time() + self.action_confirmation_timeout_ms / 1000
@@ -291,13 +328,14 @@ class ControlsMixin:
         button = await self._control_one(source, check='post_toggle_source', root=card, expected=before, include_folder=False)
         if await inverse.count():
             raise await self._dom_error('unsupported_dom', 'post_toggle_inverse_present', root=card, expected=before, inverse=after, include_folder=False)
+        await self._wait_live(button)
         await self._verify_action_target(card, target)
         self._before_write()
         if confirm:
             button = await self._open_confirm_menu(button, confirm)
             await self._verify_action_target(card, target)
             self._before_write()
-        await button.click()
+        await self._click_once(button)
 
         async def observed():
             await self._verify_written_target(card, target)
@@ -336,6 +374,9 @@ class ControlsMixin:
         if await inverse.count() == 1 and await inverse.is_visible() and not await source.count():
             return self._result('unfollow_profile', 'already_done', handle=handle)
         await self._control_one(source, check='unfollow_button', root=region, expected_handle=handle, include_folder=False)
+        # X can add suggested accounts beside this button, so follow the account's own ID.
+        owner = (await source.get_attribute('data-testid')).removesuffix('-unfollow')
+        follow, unfollow = (region.locator(f'button[data-testid={json.dumps(owner + suffix)}]') for suffix in ('-follow', '-unfollow'))
         await self._verify_profile_target(header, handle)
         self._before_write()
         await source.click()
@@ -345,12 +386,17 @@ class ControlsMixin:
         )
         await self._verify_profile_target(header, handle)
         self._before_write()
-        await confirm.click()
+        await self._click_once(confirm)
 
         async def observed():
             await self._verify_profile_target(header, handle)
-            return await inverse.count() == 1 and await inverse.is_visible() and not await source.count()
-        await self._control_observe(observed)
+            return await follow.count() == 1 and await follow.is_visible() and not await unfollow.count()
+
+        async def seen():
+            return await self._dom_detail('unfollow_not_observed', root=region, expected_handle=handle, include_folder=False,
+                                          count=await unfollow.count(), match_count=await follow.count(),
+                                          dialog_count=len(await self._visible(self._dialogs())))
+        await self._control_observe(observed, on_timeout=seen)
         return self._result('unfollow_profile', handle=handle, observed='follow_control')
 
     async def _reviewed_post(self, url, expected_text):
@@ -400,7 +446,7 @@ class ControlsMixin:
         )
         await self._verify_review(card, target, expected_text)
         self._before_write()
-        await confirm.click()
+        await self._click_once(confirm)
 
         async def observed():
             toast = self.page.get_by_test_id('toast').filter(has_text=re.compile(r'^(?:Your (?:post|Tweet) was deleted|Post deleted)\.?$', re.I))
@@ -436,7 +482,7 @@ class ControlsMixin:
         if await composer.inner_text() != text:
             raise BrowserActionError('stale_review')
         self._before_write()
-        await submit.click()
+        await self._click_once(submit)
 
         evidence = {}
 
@@ -692,7 +738,7 @@ class ControlsMixin:
                 )
                 await self._conversation_guard(scope, url, participants, allow_info=True)
                 self._before_write()
-                await confirm.click()
+                await self._click_once(confirm)
 
                 async def deleted():
                     toast = self.page.get_by_test_id('toast').filter(has_text=re.compile(r'^Conversation deleted\.?$', re.I))

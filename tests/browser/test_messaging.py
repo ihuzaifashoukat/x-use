@@ -5,7 +5,7 @@ import re
 import pytest
 
 from xuse.browser.errors import BrowserActionError, BrowserBlocked
-from xuse.browser.messaging import MessagingMixin, conversation_url, normalize_recipient
+from xuse.browser.messaging import _SET_PIN, MessagingMixin, conversation_url, normalize_recipient
 
 
 def test_folder_routes_are_not_conversation_ids():
@@ -95,7 +95,13 @@ class Node:
     async def input_value(self):
         return self.value
 
-    async def evaluate(self, script):
+    async def element_handle(self):
+        return self
+
+    async def evaluate(self, script, value=None):
+        if script == _SET_PIN:
+            self.value = value
+            return None
         assert script == "element => element.tagName.toLowerCase()"
         return "textarea"
 

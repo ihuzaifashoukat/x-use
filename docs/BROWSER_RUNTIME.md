@@ -78,7 +78,7 @@ A PIN-only pause blocks encrypted inbox operations and writes while allowing an 
 
 Public primary-profile and exact-post operations can reuse a document for at most 30 seconds from its original load when route, document identity, viewport, target and challenge checks still pass. Scroll changes invalidate reuse. Feeds, searches, profile media/replies tabs and explicit session recovery load freshly where the existing DOM cannot prove the requested view.
 
-Bare numeric conversation IDs resolve against the selected chat or an exact visible native row, preserving the `/i/chat` route. A missing or ambiguous native row returns an explicit error instead of loading a guessed legacy URL. The PIN unlock flow waits for the recognized recovery route, prompt and all four numbered fields; a mounted inbox shell alone is not readiness. The final live regression read five inbox rows, matching and nonmatching searches, and two conversations while recording zero chat-document reloads and zero `/messages` document loads after unlock.
+Bare numeric conversation IDs resolve against the selected chat or an exact visible native row, preserving the `/i/chat` route. A missing or ambiguous native row returns an explicit error instead of loading a guessed legacy URL. The PIN unlock flow waits for the recognized recovery route, the prompt and either the single numbered field or all four older ones; a mounted inbox shell alone is not readiness. The final live regression read five inbox rows, matching and nonmatching searches, and two conversations while recording zero chat-document reloads and zero `/messages` document loads after unlock.
 
 ## Setup
 

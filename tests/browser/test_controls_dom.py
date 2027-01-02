@@ -223,6 +223,31 @@ LAYOUTS = {'sized': lambda body: as_alertdialog(body, 'sized'), 'zero_size': lam
            'nested': nested_sheets, 'native': native_sheet}
 
 
+SUGGESTED = ("document.querySelector('[data-testid=UserName]').insertAdjacentHTML('afterend',"
+             "`<div><button data-testid=456-follow>Follow</button><button data-testid=789-unfollow>Following</button></div>`)")
+BUSY = "const end=Date.now()+2000;while(Date.now()<end);"
+
+
+@pytest.mark.parametrize('after', [SUGGESTED, BUSY])
+async def test_unfollow_is_confirmed_by_the_accounts_own_button(app, after):
+    """X can add suggested accounts beside the button, or stay busy after it takes the click."""
+    count = "document.documentElement.dataset.sendClicks=String(+(document.documentElement.dataset.sendClicks||0)+1);"
+    app.adapter.action_confirmation_timeout_ms = 3000
+    app.document('/alice', unfollow_page(change=count + UNFOLLOWED + ';' + after))
+    result = await app.adapter.unfollow_profile('alice')
+    assert result['evidence']['observed'] == 'follow_control' and await app.clicks() == 1
+
+
+async def test_an_unconfirmed_unfollow_says_what_it_saw(app):
+    app.adapter.action_confirmation_timeout_ms = 300
+    app.document('/alice', unfollow_page(change=''))
+    with pytest.raises(BrowserActionError) as caught:
+        await app.adapter.unfollow_profile('alice')
+    assert caught.value.reason == 'outcome_unknown'
+    detail = caught.value.detail.split('; ')
+    assert {'check=unfollow_not_observed', 'count=1', 'match_count=0'} <= set(detail)
+
+
 @pytest.mark.parametrize('wrapper', list(LAYOUTS))
 @pytest.mark.parametrize('action', ['unfollow_profile', 'delete_tweet', 'delete_conversation'])
 async def test_alertdialog_confirm_sheets(app, action, wrapper):

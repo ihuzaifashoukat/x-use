@@ -72,8 +72,18 @@ class Locator:
         if self.page.confirm_clicks and self.key == "like":
             self.page.unlike.visible = True
 
-    async def evaluate(self, _):
-        return self.snapshot
+    async def evaluate(self, script):
+        # A legacy control is live as soon as it is visible.
+        return True if "__react" in script else self.snapshot
+
+    async def evaluate_handle(self, script, expected=None):
+        """The page's own record of the click; it reads the clicks when asked."""
+        locator, before = self, self.clicks
+
+        class Record:
+            async def evaluate(self, _):
+                return {"clicked": locator.clicks > before, "links": []}
+        return Record()
 
     async def evaluate_all(self, _):
         return [child.snapshot for child in self.children or []]

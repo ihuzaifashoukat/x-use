@@ -12,6 +12,44 @@ project follows [semantic versioning](https://semver.org/). See
 
 ### Fixed
 
+- Text posts, replies and follows work on X's new web app (issue #51).
+  Posts with media, quote posts, `unfollow_profile`, `delete_tweet`,
+  `edit_tweet` and analytics still stop with `unsupported_dom` there.
+  - A reply needs the exact address `/compose/post?in_reply_to=<id>` of the
+    reviewed post. x-use checks the address, the form and the text before it types,
+    before it clicks and inside the click itself. If any of them changed, nothing
+    is sent.
+  - A post is confirmed only by a single new post ID that X created after the
+    click. An older "Your post was sent" message, an older post or a post by
+    another account does not count.
+  - When X shows no such message, x-use loads one page and never sends again. A
+    post must appear on the account's own profile with the full text and the same
+    links. A reply must be the first card below the post it answers. Otherwise the
+    result is `outcome_unknown`. This needs exactly one handle in `self_handles`.
+  - Two possible results for one post are never a confirmation, even if one of
+    them disappears.
+- Likes, reposts, bookmarks, their undo actions, follows and posts wait until X's
+  new web app handles events on the button. The page can show finished buttons
+  about three seconds before that. A button that never becomes live is not clicked.
+- `get_profile` and `follow_profile` work on profiles where X shows the join date
+  as plain text followed by an arrow icon.
+- `get_profile_connections` reads followers and following on X's new web app. It
+  leaves out "Who to follow" suggestions.
+- `unlock_inbox` works on the current chat passcode screen (issue #51), which has
+  one input instead of four. x-use gives each digit to that input directly, so a
+  digit cannot reach another field when the page moves the focus. It stops if the
+  screen does not ask for the expected digit, and it never retries a PIN. The older
+  passcode screens get their digits in the same way.
+- `get_notifications` reads X's new web app (issue #51). A row must be a post or
+  have a type icon. Text, links and pictures inside a post preview never set the
+  event type, the date or the people. A post without its own time link has no ID
+  here. A post's time comes from its ID. Other rows show only a date such as
+  `Dec 5`, so their `created_at` stays `null`.
+- `unfollow_profile` no longer ends as `outcome_unknown` when X adds suggested
+  accounts beside the button. When a browser click reports an error but the page
+  recorded the click, write tools now check the result and still never click twice.
+- `post_tweet`, `reply_to_tweet` and threads stop with `ownership_unverified`
+  before they type when X shows an account that is not in `self_handles`.
 - `post_tweet` no longer stops with `unsupported_dom` when X moves the page from
   `/compose/tweet` to `/compose/post` while it loads. This also affected threads
   that start with a new post. x-use checks the address after the composer opens.
